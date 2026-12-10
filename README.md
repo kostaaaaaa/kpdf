@@ -84,6 +84,33 @@ shown, `n` / `N` take it to the next / previous search match.
 Yanked text is joined into running prose: words hyphenated at a line break are put back together
 and ligatures are spelled out. A line selection (`V`) keeps the line breaks.
 
+### SyncTeX (LaTeX)
+
+Jump from the line you are editing to the PDF, and from the PDF back to the source. Needs the
+`synctex` command (part of TeX Live) and a PDF compiled with `-synctex=1`, which latexmk under
+vimtex does by default.
+
+| Key | Action |
+| --- | --- |
+| `E` | open the source of the word under the cursor (or the first word on screen) in your editor |
+
+With vimtex, add the options line to your config:
+
+```lua
+vim.g.vimtex_view_method = "general"
+vim.g.vimtex_view_general_viewer = "kpdf"
+vim.g.vimtex_view_general_options = "--synctex-forward @line:@col:@tex @pdf"
+```
+
+`\lv` (`:VimtexView`) then scrolls kpdf to the line under nvim's cursor and highlights it for a
+moment. If a kpdf already shows the PDF, that window is used instead of a new one opening, and
+`Backspace` takes it back to where you were.
+
+`E` runs `nvim --headless -c "VimtexInverseSearch %{line} '%{input}'"`, which takes the running nvim
+to that line. For another editor set `KPDF_SYNCTEX_EDITOR`, e.g.
+`export KPDF_SYNCTEX_EDITOR="code --goto %{input}:%{line}"`; `%{input}`, `%{line}` and `%{column}`
+are filled in.
+
 ### Presentation
 
 | Key | Action |

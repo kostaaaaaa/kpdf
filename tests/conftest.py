@@ -2,9 +2,15 @@
 
 import os
 import random
+import tempfile
 
 # Must be set before Qt is imported anywhere: tests run without a display.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Leave the user's own files alone, and start every test from the same view: no resume positions
+# (each closed viewer would otherwise reopen the next one where it stopped), and SyncTeX sockets in
+# a private folder instead of the real $XDG_RUNTIME_DIR/kpdf.
+os.environ["KPDF_STATE_DIR"] = "off"
+os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp(prefix="kpdf-test-run-")
 
 import pymupdf  # noqa: E402
 import pytest  # noqa: E402

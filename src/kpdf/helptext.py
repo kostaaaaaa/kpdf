@@ -73,6 +73,12 @@ SECTIONS = [
         ],
     ),
     (
+        "SyncTeX",
+        [
+            ("E", "open the LaTeX source of the cursor's word in the editor"),
+        ],
+    ),
+    (
         "Presentation",
         [
             ("p", "toggle presentation mode (fullscreen, one slide at a time)"),
