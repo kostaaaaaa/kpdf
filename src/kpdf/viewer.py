@@ -25,6 +25,10 @@ Keys
   Backspace / Ctrl-o   go back to where you were before following a link / jumping
   i              invert colours
   p              presentation mode: fullscreen, one slide at a time, size locked
+  v              word cursor: h / l (or b / w) previous / next word, j / k line below / above,
+                 0 / $ start / end of the line, ( / ) previous / next sentence; Esc hides it.
+                 In it, v / V select words / whole lines (V on its own starts a line selection),
+                 is selects the sentence, o goes to the other end, y yanks to the clipboard
   Ctrl-\\      toggle the bottom PDF hotbar; h/j/k/l select, Enter opens
   q              quit
 """
@@ -47,10 +51,20 @@ except ImportError:  # older PyMuPDF versions
     import fitz
 
 from PyQt6.QtCore import QFileSystemWatcher, QPointF, QRectF, Qt, QTimer  # noqa: E402
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap  # noqa: E402
+from PyQt6.QtGui import (  # noqa: E402
+    QClipboard,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QImage,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PyQt6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from . import state  # noqa: E402
+from .cursor import PageText  # noqa: E402
 from .helpview import draw_help  # noqa: E402
 from .helpview import layout as help_layout  # noqa: E402
 from .search import PageSearch  # noqa: E402
@@ -68,6 +82,9 @@ BG = QColor(38, 38, 38)
 ACCENT = QColor(140, 100, 167)
 HIT = QColor(255, 220, 0, 95)  # search match
 HIT_CUR = QColor(255, 140, 0, 150)  # the match n / N is on
+CURSOR_FILL = QColor(140, 100, 167, 60)  # the word under the cursor (v)
+SELECTION = QColor(140, 100, 167, 85)  # visual selection (v / V in the cursor)
+FLASH_MS = 1800  # how long a status message ("yanked 12 words") stays
 
 # table of contents panel (c)
 TOC_FRAC, TOC_MIN_W, TOC_MAX_W = 0.3, 240, 520  # width: share of the window, clamped (px)
@@ -136,6 +153,11 @@ TEXT_FLAGS = getattr(
     fitz,
     "TEXTFLAGS_TEXT",
     fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_WHITESPACE | fitz.TEXT_MEDIABOX_CLIP,
+)
+# Words for the cursor: ligatures are spelled out, so a yanked "ﬁ" pastes as "fi".
+WORD_FLAGS = (
+    getattr(fitz, "TEXTFLAGS_WORDS", fitz.TEXT_PRESERVE_WHITESPACE | fitz.TEXT_MEDIABOX_CLIP)
+    & ~fitz.TEXT_PRESERVE_LIGATURES
 )
 
 
@@ -359,6 +381,17 @@ class Viewer(QWidget):
         self._bar.submitted.connect(self._submit_search)
         self._bar.cancelled.connect(self.close_search)
 
+        self.page_text = PageText(self.doc, WORD_FLAGS)
+        self.cursor = None  # (page, word) of the word cursor (v); None when it is not shown
+        self.anchor = None  # the other end of the selection while selecting (v / V in the cursor)
+        self.linewise = False  # the selection is whole lines (V)
+        self._want = 0.0  # x that j / k keep to, from the left edge of the column (vim's curswant)
+        self._pending = ""  # "i" / "a" typed while selecting: waiting for s or w
+        self.flash = ""  # a short message in the status line
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setSingleShot(True)
+        self._flash_timer.timeout.connect(self._end_flash)
+
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setWindowTitle(os.path.basename(path))
@@ -415,6 +448,8 @@ class Viewer(QWidget):
         self.num = ""
         self.num_timer.stop()
         self.close_search()
+        self.leave_cursor()
+        self.page_text = PageText(self.doc, WORD_FLAGS)
         self.help = False
         self._s_wrapped = False
         self.setWindowTitle(os.path.basename(path))
@@ -497,6 +532,11 @@ class Viewer(QWidget):
         anchor = self.page_at(cy)
         frac = (cy - self.tops[anchor]) / (self.sizes[anchor][1] * self.zoom)
 
+        at = None  # where the cursor was: it is put back on the nearest word of the new copy
+        if self.cursor is not None:
+            x0, y0, x1, y1, _ = self.page_text.word(self.cursor)
+            at = (self.cursor[0], (x0 + x1) / 2, (y0 + y1) / 2)
+
         old_doc, old_sizes = self.doc, self.sizes
         self.doc = new_doc
         self.n = new_doc.page_count
@@ -514,6 +554,15 @@ class Viewer(QWidget):
         self.sel = -1  # link indices mean nothing in the new document
         self._toc = None  # re-read (and the selection clamped) the next time it is shown
         self.close_preview()
+        self.page_text = PageText(self.doc, WORD_FLAGS)
+        if at is not None:
+            pno = min(at[0], self.n - 1)
+            k = self.page_text.word_at(pno, at[1], at[2])
+            self.anchor = None  # the other end's index means nothing in the new copy
+            if k is None:
+                self.leave_cursor()
+            else:
+                self._place_cursor((pno, k))
 
         if self.presenting:
             self.slide = min(self.slide, self.n - 1)
@@ -774,6 +823,7 @@ class Viewer(QWidget):
         if hotbar is not None and hotbar.isVisible():
             hotbar.hide()  # the PDF hotbar is not available while presenting
             self.setFocus()
+        self.leave_cursor()  # the slide is never scrolled, so there is no room for a cursor
         self._pres_saved = (self.fit, self.zoom, self.history, self.isMaximized())
         self.history = []  # while presenting, history is a list of slide numbers
         self.close_preview()
@@ -929,6 +979,8 @@ class Viewer(QWidget):
             self.sx += (x0 + x1) / 2 - self.width() / 2
         self.s_cur = (page, idx)
         self._s_wrapped = wrapped
+        if self.cursor is not None:  # with the cursor shown, n / N carry it to the match
+            self._place_cursor(self._word_at_hit(page, idx))
         self.close_preview()
         self.clamp()
         self.update()
@@ -956,6 +1008,231 @@ class Viewer(QWidget):
                 p.drawRect(box)
             else:
                 p.fillRect(box, HIT)
+
+    # ---- word cursor (v): a vim-style cursor on the text; v / V select from it, y yanks
+    def _word_view_rect(self, pno, w):
+        z = self.zoom
+        return QRectF(
+            self.page_x(pno) + w[0] * z,
+            self.tops[pno] + w[1] * z - self.sy,
+            (w[2] - w[0]) * z,
+            (w[3] - w[1]) * z,
+        )
+
+    def _on_screen(self, pno, w):
+        r = self._word_view_rect(pno, w)
+        return r.top() >= 0 and r.bottom() <= self.height()
+
+    def _first_on_screen(self):
+        """The first word, in reading order, that is wholly on screen; None if there is none."""
+        pno = self.page_at(self.sy)
+        while pno < self.n and self.tops[pno] - self.sy < self.height():
+            for k, w in enumerate(self.page_text.words(pno)):
+                if self._on_screen(pno, w):
+                    return (pno, k)
+            pno += 1
+        return None
+
+    def _word_at_hit(self, page, idx):
+        r = self.search.rects(page)[idx]
+        k = self.page_text.word_at(page, r.x0 + min(1.0, r.width / 2), (r.y0 + r.y1) / 2)
+        return None if k is None else (page, k)
+
+    def enter_cursor(self, linewise=None):
+        """Show the cursor: on the search match in view, else on the first word on screen.
+        With linewise True / False a selection (V / v) starts right away."""
+        if self.presenting:
+            return
+        pos = None
+        if self.search is not None and self.s_cur is not None:
+            v = self._hit_view_rect(*self.s_cur)
+            if v.top() >= 0 and v.bottom() <= self.height():
+                pos = self._word_at_hit(*self.s_cur)
+        pos = pos or self._first_on_screen()
+        if pos is None:
+            self.say("no text here")
+            return
+        self.close_preview()
+        self.cursor, self.anchor, self._pending = pos, None, ""
+        self._want = self.page_text.want(pos)
+        if linewise is not None:
+            self.anchor, self.linewise = pos, linewise
+        self.update()
+
+    def leave_cursor(self):
+        self.cursor = self.anchor = None
+        self._pending = ""
+        self.update()
+
+    def _place_cursor(self, pos):
+        """Put the cursor on a word without scrolling (None: leave it where it is)."""
+        if pos is not None:
+            self.cursor = pos
+            self._want = self.page_text.want(pos)
+
+    def _move_cursor(self, pos, keep_want=False):
+        if pos is None:
+            return
+        want = self._want
+        self._place_cursor(pos)
+        if keep_want:
+            self._want = want
+        self._reveal_cursor()
+
+    def _reveal_cursor(self):
+        """Scroll as little as keeps the cursor clear of the window edges (vim's scrolloff);
+        a word that was out of sight altogether is brought to the middle instead."""
+        r = self._word_view_rect(self.cursor[0], self.page_text.word(self.cursor))
+        vh, vw = self.height(), self.width()
+        margin = min(0.15 * vh, 4 * r.height())
+        if r.bottom() < 0 or r.top() > vh:
+            self.sy += r.center().y() - vh / 2
+        elif r.top() < margin:
+            self.sy -= margin - r.top()
+        elif r.bottom() > vh - margin:
+            self.sy += r.bottom() - (vh - margin)
+        if r.left() < 0 or r.right() > vw:
+            self.sx += r.center().x() - vw / 2
+        self.clamp()
+
+    def _cursor_follow_view(self):
+        """After the view moved under it (Ctrl-d, a page jump, the wheel ...), bring the cursor
+        back on screen, as vim does.  While selecting, this extends the selection."""
+        if self.cursor is None or self._on_screen(self.cursor[0], self.page_text.word(self.cursor)):
+            return
+        self._place_cursor(self._first_on_screen())
+
+    def selection(self):
+        """(first, last) word of the selection, both included, or None."""
+        if self.cursor is None or self.anchor is None:
+            return None
+        lo, hi = sorted((self.anchor, self.cursor))
+        if self.linewise:
+            lo, hi = self.page_text.row_edge(lo, False), self.page_text.row_edge(hi, True)
+        return lo, hi
+
+    def _visual(self, linewise):
+        if self.anchor is not None and self.linewise == linewise:
+            self.anchor = None  # v while selecting words (V while selecting lines) stops
+        else:
+            if self.anchor is None:
+                self.anchor = self.cursor
+            self.linewise = linewise
+
+    def _select_object(self, obj):
+        """is / as: the sentence the cursor is in; iw / aw: the word."""
+        if obj == "s":
+            lo = self.page_text.sentence_start(self.cursor)
+            hi = self.page_text.sentence_end(self.cursor)
+        else:
+            lo = hi = self.cursor
+        self.anchor, self.linewise = lo, False
+        self._move_cursor(hi)
+
+    def yank(self):
+        """Copy the selection (or the word under the cursor) to the clipboard; as in vim, the
+        selection ends and the cursor goes to its start."""
+        sel = self.selection()
+        lo, hi = sel or (self.cursor, self.cursor)
+        lines = sel is not None and self.linewise
+        text = self.page_text.text(lo, hi, linewise=lines)
+        cb = QApplication.clipboard()
+        cb.setText(text)
+        if cb.supportsSelection():  # X11 / Wayland primary selection: middle-click pastes it too
+            cb.setText(text, QClipboard.Mode.Selection)
+        n = text.count("\n") + 1 if lines else len(text.split())
+        self.say(f"yanked {n} {'line' if lines else 'word'}{'s' if n != 1 else ''}")
+        if sel is not None:
+            self.anchor = None
+            self._move_cursor(lo)
+
+    def say(self, msg):
+        self.flash = msg
+        self._flash_timer.start(FLASH_MS)
+        self.update()
+
+    def _end_flash(self):
+        self.flash = ""
+        self.update()
+
+    def _cursor_key(self, k, t):
+        """Keys while the cursor is shown.  False = not ours: scrolling, zoom, search, links and
+        the rest keep working, and the cursor follows the view."""
+        K = Qt.Key
+        if self._pending:  # i / a typed while selecting: a text object
+            self._pending = ""
+            if t in ("s", "w"):
+                self._select_object(t)
+            self.update()
+            return True  # anything else just cancels it, as in vim
+        if self.cursor is None:
+            return False
+        motion = t in ("h", "l", "w", "b", "e", "j", "k", "0", "^", "$", "(", ")") or k in (
+            K.Key_Left,
+            K.Key_Right,
+            K.Key_Up,
+            K.Key_Down,
+            K.Key_Home,
+            K.Key_End,
+        )
+        if motion:
+            self._cursor_follow_view()  # moved away (wheel, a typed page number): start from here
+        pt, cur = self.page_text, self.cursor
+        if t in ("l", "w", "e") or k == K.Key_Right:
+            self._move_cursor(pt.step(cur, 1))
+        elif t in ("h", "b") or k == K.Key_Left:
+            self._move_cursor(pt.step(cur, -1))
+        elif t == "j" or k == K.Key_Down:
+            self._move_cursor(pt.row_step(cur, 1, self._want), keep_want=True)
+        elif t == "k" or k == K.Key_Up:
+            self._move_cursor(pt.row_step(cur, -1, self._want), keep_want=True)
+        elif t in ("0", "^") or k == K.Key_Home:
+            self._move_cursor(pt.row_edge(cur, False))
+        elif t == "$" or k == K.Key_End:
+            self._move_cursor(pt.row_edge(cur, True))
+        elif t == ")":
+            self._move_cursor(pt.sentence_step(cur, 1))
+        elif t == "(":
+            self._move_cursor(pt.sentence_step(cur, -1))
+        elif t == "v":
+            self._visual(False)
+        elif t == "V":
+            self._visual(True)
+        elif t == "o" and self.anchor is not None:
+            self.anchor, self.cursor = self.cursor, self.anchor
+            self._move_cursor(self.cursor)
+        elif t in ("i", "a") and self.anchor is not None:
+            self._pending = t
+        elif t == "y":
+            self.yank()
+        elif k == K.Key_Escape and not (self.sel_active or self.num):
+            if self.anchor is not None:
+                self.anchor = None  # first Esc ends the selection, the next hides the cursor
+            else:
+                self.leave_cursor()
+        else:
+            return False
+        self.update()
+        return True
+
+    def _draw_cursor(self, p, i, x, y):
+        z = self.zoom
+
+        def box(r):
+            return QRectF(x + r[0] * z, y + r[1] * z, (r[2] - r[0]) * z, (r[3] - r[1]) * z)
+
+        sel = self.selection()
+        if sel is not None and sel[0][0] <= i <= sel[1][0]:
+            (p0, a), (p1, b) = sel
+            a = a if p0 == i else 0
+            b = b + 1 if p1 == i else len(self.page_text.words(i))
+            for r in self.page_text.rects(i, a, b):
+                p.fillRect(box(r).adjusted(-1.5, -1, 1.5, 1), SELECTION)
+        if self.cursor[0] == i:
+            r = box(self.page_text.word(self.cursor)).adjusted(-1.5, -1, 1.5, 1)
+            p.fillRect(r, CURSOR_FILL)
+            p.setPen(QPen(ACCENT, 1.5))
+            p.drawRect(r)
 
     # ---- links are collected lazily: the window shows first, pages are scanned in idle time
     def _pump_links(self):
@@ -1099,6 +1376,8 @@ class Viewer(QWidget):
                     self._invert_rect(p, r)
                 if self.search is not None:
                     self._draw_hits(p, i, x, y)
+                if self.cursor is not None:
+                    self._draw_cursor(p, i, x, y)
             i += 1
 
         link = self._links[self.sel] if 0 <= self.sel < len(self._links) else None
@@ -1134,6 +1413,11 @@ class Viewer(QWidget):
         if self.sel_active and link is not None:
             kind = f" {self.preview_kind}" if self.preview_kind else ""
             txt += f" link {self.sel + 1}/{len(self._links)} -> p.{link.dpage + 1}{kind} "
+        if self.cursor is not None:
+            mode = "CURSOR" if self.anchor is None else "VISUAL"
+            txt += f" -- {mode}{' LINE' if self.anchor is not None and self.linewise else ''} -- "
+        if self.flash:
+            txt += f" {self.flash} "
         if self.presenting:  # zen: only a page number being typed is shown
             txt = f" :{self.num} " if self.num else ""
         if txt:
@@ -1758,6 +2042,12 @@ class Viewer(QWidget):
             self.scroll_by(-d.x() * 0.6, -d.y() * 0.6)
 
     def keyPressEvent(self, e):
+        self._key(e)
+        if self.cursor is not None:  # the key may have moved the view away from the cursor
+            self._cursor_follow_view()
+            self.update()
+
+    def _key(self, e):
         k, m, t = e.key(), e.modifiers(), e.text()
         K = Qt.Key
         ctrl = bool(m & Qt.KeyboardModifier.ControlModifier)
@@ -1787,13 +2077,16 @@ class Viewer(QWidget):
                 self.close()
             return
 
-        if len(t) == 1 and t in "0123456789":
+        line_start = t == "0" and self.cursor is not None and not self.num  # 0 in the cursor
+        if len(t) == 1 and t in "0123456789" and not line_start:
             self.feed_digit(t)
             return
         if self.num and k not in (K.Key_Escape, K.Key_Return, K.Key_Enter):
             self.commit_number()
 
         if self.presenting and self._presentation_key(k, t, shift):
+            return
+        if self._cursor_key(k, t):
             return
 
         if k in (K.Key_Return, K.Key_Enter):
@@ -1872,6 +2165,10 @@ class Viewer(QWidget):
             self.update()
         elif t == "p":
             self.toggle_presentation()
+        elif t == "v":
+            self.enter_cursor()
+        elif t == "V":
+            self.enter_cursor(linewise=True)
         elif t == "q":
             self.close()
 

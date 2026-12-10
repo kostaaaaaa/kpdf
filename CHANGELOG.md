@@ -7,6 +7,9 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Word cursor (`v`): a vim-style cursor on the text with word, line and sentence motions
+  (`h j k l w b 0 $ ( )`), visual selection of words or lines (`v` / `V`, `is` for a sentence,
+  `o`), and `y` to yank to the clipboard. Reading order follows the columns of two-column papers.
 - `kpdf --version`.
 - Test suite (link extraction, CLI, import-weight guards, offscreen key-driven smoke tests).
 - GitHub Actions CI (lint, format check, tests on Python 3.12 and 3.13, build, dependency audit),
