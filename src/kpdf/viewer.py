@@ -2,6 +2,8 @@
 kpdf - a small keyboard-driven PDF viewer with keyboard-triggered link previews.
 
 Usage:         kpdf paper.pdf          (also: python -m kpdf paper.pdf)
+               kpdf --synctex-forward LINE:COLUMN:FILE.tex paper.pdf
+                                       (SyncTeX forward search, for vimtex; see the README)
                kpdf --version
 
 Keys
@@ -29,6 +31,8 @@ Keys
                  0 / $ start / end of the line, ( / ) previous / next sentence; Esc hides it.
                  In it, v / V select words / whole lines (V on its own starts a line selection),
                  is selects the sentence, o goes to the other end, y yanks to the clipboard
+  E              SyncTeX: open the source line of the word under the cursor (else the first
+                 word on screen) in the editor ($KPDF_SYNCTEX_EDITOR, vimtex by default)
   Ctrl-\\      toggle the bottom PDF hotbar; h/j/k/l select, Enter opens
   q              quit
 """
@@ -50,7 +54,15 @@ try:
 except ImportError:  # older PyMuPDF versions
     import fitz
 
-from PyQt6.QtCore import QFileSystemWatcher, QPointF, QRectF, Qt, QTimer  # noqa: E402
+from PyQt6.QtCore import (  # noqa: E402
+    QFileSystemWatcher,
+    QPointF,
+    QProcess,
+    QRectF,
+    QSocketNotifier,
+    Qt,
+    QTimer,
+)
 from PyQt6.QtGui import (  # noqa: E402
     QClipboard,
     QColor,
@@ -63,7 +75,7 @@ from PyQt6.QtGui import (  # noqa: E402
 )
 from PyQt6.QtWidgets import QApplication, QWidget  # noqa: E402
 
-from . import state  # noqa: E402
+from . import state, synctex  # noqa: E402
 from .cursor import PageText  # noqa: E402
 from .helpview import draw_help  # noqa: E402
 from .helpview import layout as help_layout  # noqa: E402
@@ -85,6 +97,8 @@ HIT_CUR = QColor(255, 140, 0, 150)  # the match n / N is on
 CURSOR_FILL = QColor(140, 100, 167, 60)  # the word under the cursor (v)
 SELECTION = QColor(140, 100, 167, 85)  # visual selection (v / V in the cursor)
 FLASH_MS = 1800  # how long a status message ("yanked 12 words") stays
+SYNC = QColor(140, 100, 167, 70)  # what a SyncTeX forward search (vimtex's \lv) points at
+SYNC_MS = 2500  # how long it stays highlighted
 
 # table of contents panel (c)
 TOC_FRAC, TOC_MIN_W, TOC_MAX_W = 0.3, 240, 520  # width: share of the window, clamped (px)
@@ -391,6 +405,11 @@ class Viewer(QWidget):
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)
         self._flash_timer.timeout.connect(self._end_flash)
+        self._sync = None  # (page, [boxes]) a forward search highlights for a moment
+        self._sync_timer = QTimer(self)
+        self._sync_timer.setSingleShot(True)
+        self._sync_timer.timeout.connect(self._end_sync)
+        self._ipc = None  # (socket, path, notifier): forward searches for this PDF arrive here
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
@@ -402,6 +421,7 @@ class Viewer(QWidget):
         self._restore_position()
         self.tree_sitter = PdfTreeSitter(self)
         self._init_watch()
+        self._listen()
 
     def open_pdf(self, path):
         """Replace the current PDF in this window, preserving the viewer instance."""
@@ -458,6 +478,8 @@ class Viewer(QWidget):
         self._restore_position()
         old_doc.close()
         self._watch_path()
+        self._sync = None
+        self._listen()
         if hasattr(self, "tree_sitter"):
             self.tree_sitter.refresh()
         self.update()
@@ -612,6 +634,7 @@ class Viewer(QWidget):
         if self.presenting:
             self._leave_presentation(restore_window=False)  # so the saved position is a normal one
         self._save_position()
+        self._unlisten()
         super().closeEvent(e)
 
     # ---- help screen (helptext.py says what is on it, helpview.py draws it
@@ -1234,6 +1257,95 @@ class Viewer(QWidget):
             p.setPen(QPen(ACCENT, 1.5))
             p.drawRect(r)
 
+    # ---- SyncTeX (synctex.py): vimtex's \lv arrives over a socket, E goes back to the source
+    def _listen(self):
+        """Take the forward searches for the open PDF: vimtex's \\lv runs another kpdf, which hands
+        its request over the socket and exits."""
+        self._unlisten()
+        got = synctex.listen(self.path)
+        if got is not None:
+            notifier = QSocketNotifier(got[0].fileno(), QSocketNotifier.Type.Read, self)
+            notifier.activated.connect(self._on_ipc)
+            self._ipc = (*got, notifier)
+
+    def _unlisten(self):
+        if self._ipc is not None:
+            sock, path, notifier = self._ipc
+            self._ipc = None
+            notifier.setEnabled(False)
+            notifier.deleteLater()
+            synctex.close((sock, path))
+
+    def _on_ipc(self, *_):
+        if self._ipc is not None:
+            spec = synctex.receive(self._ipc[0])
+            if spec:
+                self.forward_search(spec)
+
+    def forward_search(self, spec):
+        """Show what a source line ('LINE:COL:FILE.tex') produced: scroll to it and flash it."""
+        try:
+            line, col, tex = synctex.parse_spec(spec)
+            found = synctex.view(self.path, line, col, tex)
+        except ValueError:
+            self.say(f"synctex: bad request {spec[:40]!r}")
+            return
+        except synctex.Unavailable as ex:
+            self.say(str(ex))
+            return
+        page = found[0][0]
+        if page >= self.n:  # the PDF on screen is older than the synctex file: a reload is coming
+            self.say(f"synctex: page {page + 1} is not in this PDF yet")
+            return
+        boxes = [b for p, b in found if p == page]
+        first = min(boxes, key=lambda b: b[1])  # synctex does not sort them
+        if self.presenting:
+            self.show_slide(page)
+        else:
+            z, h = self.zoom, self.height()
+            top, bottom = self.tops[page] + first[1] * z, self.tops[page] + first[3] * z
+            if top < self.sy + 0.15 * h or bottom > self.sy + 0.85 * h:  # not comfortably in view
+                self.push_history()  # Backspace comes back
+                self.close_preview()
+                self.sy = (top + bottom) / 2 - h / 2
+            x0, x1 = self.page_x(page) + first[0] * z, self.page_x(page) + first[2] * z
+            if x0 < 0 or x1 > self.width():
+                self.sx += (x0 + x1) / 2 - self.width() / 2
+            self.clamp()
+        if self.cursor is not None:  # with the cursor shown, it goes there too (as n / N do)
+            k = self.page_text.word_at(page, first[0] + 1, (first[1] + first[3]) / 2)
+            self._place_cursor(None if k is None else (page, k))
+            self._cursor_follow_view()
+        self._sync = (page, boxes)
+        self._sync_timer.start(SYNC_MS)
+        self.update()
+
+    def _end_sync(self):
+        self._sync = None
+        self.update()
+
+    def _draw_sync(self, p, x, y):
+        z = self.zoom
+        for x0, y0, x1, y1 in self._sync[1]:
+            r = QRectF(x + x0 * z, y + y0 * z, (x1 - x0) * z, (y1 - y0) * z)
+            p.fillRect(r.adjusted(-2, -1, 2, 1), SYNC)
+
+    def inverse_search(self):
+        """E: open the source line of the word under the cursor (else the first word on screen)."""
+        pos = self.cursor or self._first_on_screen()
+        if pos is None:
+            self.say("no text here")
+            return
+        x0, y0, x1, y1, _ = self.page_text.word(pos)
+        try:
+            src = synctex.edit(self.path, pos[0], (x0 + x1) / 2, (y0 + y1) / 2)
+            argv = synctex.editor_argv(src)
+        except synctex.Unavailable as ex:
+            self.say(str(ex))
+            return
+        ok, _ = QProcess.startDetached(argv[0], argv[1:])
+        self.say(f"{os.path.basename(src.input)}:{src.line}" if ok else f"cannot run {argv[0]}")
+
     # ---- links are collected lazily: the window shows first, pages are scanned in idle time
     def _pump_links(self):
         if self._link_iter is None:
@@ -1376,6 +1488,8 @@ class Viewer(QWidget):
                     self._invert_rect(p, r)
                 if self.search is not None:
                     self._draw_hits(p, i, x, y)
+                if self._sync is not None and self._sync[0] == i:
+                    self._draw_sync(p, x, y)
                 if self.cursor is not None:
                     self._draw_cursor(p, i, x, y)
             i += 1
@@ -2169,34 +2283,21 @@ class Viewer(QWidget):
             self.enter_cursor()
         elif t == "V":
             self.enter_cursor(linewise=True)
+        elif t == "E":
+            self.inverse_search()
         elif t == "q":
             self.close()
 
 
-def main():
-    args = sys.argv[1:]
-    if args in (["-V"], ["--version"]):
-        from importlib.metadata import PackageNotFoundError, version
-
-        try:
-            print(f"kpdf {version('kpdf')}")
-        except PackageNotFoundError:
-            print("kpdf (not installed)")
-        return
-    if len(args) != 1 or args[0] in ("-h", "--help"):
-        print(__doc__)
-        sys.exit(0 if args else 1)
-    path = os.path.expanduser(args[0])
-    if not os.path.isfile(path):
-        sys.exit(f"kpdf: no such file: {args[0]}")
+def run(path, forward=None):
+    """Open the viewer on path (the command line is read by kpdf.main); forward is a
+    --synctex-forward request to carry out once the window is up."""
     app = QApplication(sys.argv[:1])
     try:
         v = Viewer(path)
     except Exception as ex:
-        sys.exit(f"kpdf: cannot open {args[0]}: {ex}")
+        sys.exit(f"kpdf: cannot open {path}: {ex}")
     v.show()
+    if forward is not None:
+        QTimer.singleShot(0, lambda: v.forward_search(forward))
     sys.exit(app.exec())
-
-
-if __name__ == "__main__":
-    main()

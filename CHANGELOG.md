@@ -10,6 +10,10 @@ uses [Semantic Versioning](https://semver.org/).
 - Word cursor (`v`): a vim-style cursor on the text with word, line and sentence motions
   (`h j k l w b 0 $ ( )`), visual selection of words or lines (`v` / `V`, `is` for a sentence,
   `o`), and `y` to yank to the clipboard. Reading order follows the columns of two-column papers.
+- SyncTeX, both ways. `kpdf --synctex-forward LINE:COL:FILE.tex paper.pdf` (vimtex's `\lv`)
+  scrolls to the source line and highlights it, reusing the kpdf that already shows the PDF;
+  `E` opens the source of the word under the cursor in the editor (`KPDF_SYNCTEX_EDITOR`,
+  vimtex's inverse search by default).
 - `kpdf --version`.
 - Test suite (link extraction, CLI, import-weight guards, offscreen key-driven smoke tests).
 - GitHub Actions CI (lint, format check, tests on Python 3.12 and 3.13, build, dependency audit),
