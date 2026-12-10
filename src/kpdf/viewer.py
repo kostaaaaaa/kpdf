@@ -1,60 +1,13 @@
-"""
-kpdf - a small keyboard-driven PDF viewer with keyboard-triggered link previews.
-
-Usage:         kpdf paper.pdf          (also: python -m kpdf paper.pdf)
-               kpdf --synctex-forward LINE:COLUMN:FILE.tex paper.pdf
-                                       (SyncTeX forward search, for vimtex; see the README)
-               kpdf --version
-
-Keys
-  h j k l        scroll left / down / up / right
-  w / s          fit width / fit height
-  t / b          top / bottom of the current page
-  T / B          top of first page / bottom of last page
-  <number>       jump to that page (digits are buffered; Enter jumps now)
-  J / K          next / previous page
-  Ctrl-d / u     half-screen down / up      Space / PageDown / PageUp: screen
-  + / -          zoom in / out
-  c              table of contents (left panel): j / k or Up / Down move, Enter jumps, Esc closes
-                 type an entry's number (shown beside it) to select it; Enter then jumps
-  f              search the text: type, Enter to run it; n / N = next / previous match
-  /  and  ?      cycle forward / backward through internal links
-                 (citations, figures, tables, equations, sections) and
-                 show a preview of the destination.  (? is Shift+/ on US keyboards)
-  Tab / Shift-Tab  same as / and ?
-  Esc            close preview / search (or cancel a half-typed page number)
-  Enter          follow the selected link
-  Backspace / Ctrl-o   go back to where you were before following a link / jumping
-  i              invert colours
-  p              presentation mode: fullscreen, one slide at a time, size locked
-  v              word cursor: h / l (or b / w) previous / next word, j / k line below / above,
-                 0 / $ start / end of the line, ( / ) previous / next sentence; Esc hides it.
-                 In it, v / V select words / whole lines (V on its own starts a line selection),
-                 is selects the sentence, o goes to the other end, y yanks to the clipboard
-  E              SyncTeX: open the source line of the word under the cursor (else the first
-                 word on screen) in the editor ($KPDF_SYNCTEX_EDITOR, vimtex by default)
-  Ctrl-\\      toggle the bottom PDF hotbar; h/j/k/l select, Enter opens
-  q              quit
-"""
+"""The viewer window: layout, rendering and keys.  helptext.py lists the keys."""
 
 import bisect
-import contextlib
-import math
 import os
-import re
-import statistics
 import sys
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from functools import cache
 
-# PyMuPDF 2.x imports its (unused here) ONNX layout module on `import pymupdf`, which costs ~0.5 s.
-sys.modules.setdefault("pymupdf.layout", None)
-try:
-    import pymupdf as fitz
-except ImportError:  # older PyMuPDF versions
-    import fitz
-
-from PyQt6.QtCore import (  # noqa: E402
+import pymupdf as fitz
+from PyQt6.QtCore import (
     QFileSystemWatcher,
     QPointF,
     QProcess,
@@ -63,7 +16,7 @@ from PyQt6.QtCore import (  # noqa: E402
     Qt,
     QTimer,
 )
-from PyQt6.QtGui import (  # noqa: E402
+from PyQt6.QtGui import (
     QClipboard,
     QColor,
     QFont,
@@ -71,113 +24,63 @@ from PyQt6.QtGui import (  # noqa: E402
     QImage,
     QPainter,
     QPen,
-    QPixmap,
 )
-from PyQt6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QWidget
 
-from . import state, synctex  # noqa: E402
-from .cursor import PageText  # noqa: E402
-from .helpview import draw_help  # noqa: E402
-from .helpview import layout as help_layout  # noqa: E402
-from .search import PageSearch  # noqa: E402
-from .searchbar import SearchBar  # noqa: E402
-from .tree_sitter import PdfTreeSitter  # noqa: E402
+from . import state, synctex
+from .cursor import PageText
+from .helpview import draw_help
+from .helpview import layout as help_layout
+from .links import finite, iter_page_links, named_point
+from .preview import Previews
+from .search import PageSearch
+from .searchbar import SearchBar
+from .tree_sitter import PdfTreeSitter
 
-# ----------------------------------------------------------------- tunables
 GAP = 12  # px between pages
 STEP = 70  # px per h/j/k/l press
 ZOOM_STEP = 1.1
 NUM_TIMEOUT_MS = 450  # wait this long for another digit of a page number
 PREVIEW_MIN_SCALE = 1.3  # previews are rendered at least this readable
-CACHE_BYTES = 512 * 1024 * 1024
+PREFETCH_MS = 40  # after / or ?, wait this long (the screen is painted) and ready the next preview
+CACHE_BYTES = 512 * 1024 * 1024  # rendered pages kept
 BG = QColor(38, 38, 38)
+STATUS_BG, STATUS_FG = QColor(0, 0, 0, 180), QColor(230, 230, 230)
 ACCENT = QColor(140, 100, 167)
+LINK_FILL = QColor(140, 100, 167, 90)  # the selected link
 HIT = QColor(255, 220, 0, 95)  # search match
 HIT_CUR = QColor(255, 140, 0, 150)  # the match n / N is on
-CURSOR_FILL = QColor(140, 100, 167, 60)  # the word under the cursor (v)
-SELECTION = QColor(140, 100, 167, 85)  # visual selection (v / V in the cursor)
-FLASH_MS = 1800  # how long a status message ("yanked 12 words") stays
-SYNC = QColor(140, 100, 167, 70)  # what a SyncTeX forward search (vimtex's \lv) points at
-SYNC_MS = 2500  # how long it stays highlighted
+CURSOR_FILL = QColor(140, 100, 167, 60)
+SELECTION = QColor(140, 100, 167, 85)
+SYNC = QColor(140, 100, 167, 70)  # what a SyncTeX forward search points at
+FLASH_MS = 1800  # status messages ("yanked 12 words")
+SYNC_MS = 2500
 
-# table of contents panel (c)
-TOC_FRAC, TOC_MIN_W, TOC_MAX_W = 0.3, 240, 520  # width: share of the window, clamped (px)
+TOC_FRAC, TOC_MIN_W, TOC_MAX_W = 0.3, 240, 520  # contents panel width: share of the window, clamped
 TOC_BG = QColor(22, 22, 22, 245)
 TOC_SEL = QColor(140, 100, 167, 120)
 TOC_FG = QColor(220, 220, 240)
 TOC_DIM = QColor(130, 130, 150)
-# some PyMuPDF versions leave 'to' out of named outline entries but keep it in the name
-TOC_NAME_RE = re.compile(r"zoom=[^,&]*,\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)")
 
-# live reload (a recompile rewrites the PDF; the viewer picks the new copy up by itself)
-RELOAD_DEBOUNCE_MS = 150  # wait for the burst of file events a compile produces to settle
-RELOAD_RETRY_MS = 250  # re-check interval while the file is still being written
-RELOAD_MAX_TRIES = 60  # ~15 s of waiting, then give up until the next file event
+# live reload: a compile rewrites the PDF in a burst of file events
+RELOAD_DEBOUNCE_MS = 150
+RELOAD_RETRY_MS = 250  # while the file is still being written
+RELOAD_MAX_TRIES = 60  # ~15 s, then wait for the next file event
 
-EQ_ABOVE, EQ_BELOW = 16, 54  # pt shown above/below an equation anchor
-GENERIC_ABOVE, GENERIC_BELOW = 10, 130
-FLOAT_MAX_H = 600  # pt, cap on figure/table previews
-
-LABEL_RE = re.compile(r"^\s*(\[\d+[\d,\s\-–]*\]|\(\d+\)|\d{1,3}\.\s)")
-CAP_RE = re.compile(r"^\s*(fig(ure)?|table|tab|algorithm|alg|scheme)\b\.?\s*[\dIVXLCS]", re.I)
-EQNUM_RE = re.compile(r"\(\s*[A-Z]?\d+(\.\d+)*[a-z]?\s*\)\s*$")
-TAG_RE = re.compile(r"^\s*\(\s*[A-Z]?\d+(\.\d+)*[a-z]?\s*\)\s*$")  # a lone "(3)"
-TAG_NUM_RE = re.compile(r"\(\s*([A-Z]?\d+(?:\.\d+)*[a-z]?)\s*\)\s*$")  # number inside "(3)"
-LINK_NUM_RE = re.compile(r"[A-Z]?\d+(?:\.\d+)*[a-z]?")  # "(4)", "Eq. 4", "2.1."
-CITE_NUM_RE = re.compile(r"^[\[\(\s]*(\d{1,3})\b")  # "[12]", "[2,", "3]."
-# hyperref names its destinations by type ("cite.key", "equation.2.4", "figure.1", ...).
-# When the PDF has such names they are by far the most reliable hint for what a link points at.
-NAME_KINDS = (
-    ("cite", re.compile(r"^(cite|bib|bibitem|ref|refs)[.:_\-@]", re.I)),
-    ("eq", re.compile(r"^(equation|eqn?s?)[.:_\-]", re.I)),
-    (
-        "float",
-        re.compile(
-            r"^(figure|fig|table|tab|tbl|algorithm|alg|listing|lstlisting|scheme)[.:_\-]", re.I
-        ),
-    ),
-    (
-        "generic",
-        re.compile(
-            r"^(section|subsection|subsubsection|chapter|appendix|page|item|hfootnote|footnote|"
-            r"theorem|lemma|proposition|definition|corollary|remark)([.:_\-]|\d|$)",
-            re.I,
-        ),
-    ),
-)
-MATH_FONT_RE = re.compile(
-    r"(cmmi|cmsy|cmex|cmbsy|msam|msbm|eufm|eusm|eurm|rsfs|stmary|mtmi|mtsy|mtex|"
-    r"txmi|txsy|txex|newtxmi|newtxsy|newtxex|math|symbol)",
-    re.I,
-)
-MATH_CHARS = set(
-    "\u2211\u222b\u220f\u221a\u2202\u2207\u221e\u2264\u2265\u2248\u2260\u00b1\u00d7"
-    "\u2297\u2295\u27e8\u27e9\u2208\u2200\u2203\u2192\u2190\u21d2"
-)
-REFS_RE = re.compile(
-    r"^\s*(\d+\.?|[IVX]+\.?|[A-Z]\.)?\s*(references|reference list|bibliography|"
-    r"literature cited|works cited)\s*:?\s*$",
-    re.I,
-)
+# the cursor's words spell ligatures out, so a yanked "ﬁ" pastes as "fi"
+WORD_FLAGS = fitz.TEXTFLAGS_WORDS & ~fitz.TEXT_PRESERVE_LIGATURES
 
 
-# MuPDF text flags for get_text("dict") minus TEXT_PRESERVE_IMAGES: dict mode otherwise copies every
-# embedded image's bytes into Python, and lines_of() throws image blocks away anyway.
-TEXT_FLAGS = getattr(
-    fitz,
-    "TEXTFLAGS_TEXT",
-    fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_WHITESPACE | fitz.TEXT_MEDIABOX_CLIP,
-)
-# Words for the cursor: ligatures are spelled out, so a yanked "ﬁ" pastes as "fi".
-WORD_FLAGS = (
-    getattr(fitz, "TEXTFLAGS_WORDS", fitz.TEXT_PRESERVE_WHITESPACE | fitz.TEXT_MEDIABOX_CLIP)
-    & ~fitz.TEXT_PRESERVE_LIGATURES
-)
+@cache
+def mono(size, italic=False):
+    """(font, metrics) of the monospace font at a point size, made once."""
+    font = QFont("monospace", size)
+    font.setItalic(italic)
+    return font, QFontMetrics(font)
 
 
-# -------------------------------------------------------------- file access
 def file_sig(path):
-    """(mtime_ns, size) of a file, or None if it is not there (e.g. latexmk is mid-replace)."""
+    """(mtime_ns, size), or None while the file is missing (latexmk replaces it)."""
     try:
         st = os.stat(path)
     except OSError:
@@ -185,23 +88,10 @@ def file_sig(path):
     return (st.st_mtime_ns, st.st_size)
 
 
-def page_sizes(doc):
-    """[(width, height)] in pt of every page; loads each page once."""
-    out = []
-    for i in range(doc.page_count):
-        r = doc[i].rect
-        out.append((r.width, r.height))
-    return out
-
-
 def read_pdf(path, require_eof=False):
-    """Open a PDF from a private in-memory copy.
-
-    MuPDF reads lazily from disk, so a document opened by path would start rendering garbage the
-    moment a compile rewrites the file under it.  With require_eof, a file that does not end in
-    %%EOF (a compile is still writing it) is rejected instead of being silently 'repaired' into a
-    PDF with missing pages.
-    """
+    """Open a private in-memory copy: MuPDF reads lazily, so a PDF opened by path renders garbage
+    once a compile rewrites it.  require_eof rejects a file that is still being written, which MuPDF
+    would otherwise 'repair' into one with pages missing."""
     with open(path, "rb") as f:
         data = f.read()
     if require_eof and b"%%EOF" not in data[-2048:]:
@@ -209,279 +99,132 @@ def read_pdf(path, require_eof=False):
     return fitz.open(stream=data, filetype="pdf")
 
 
-# ------------------------------------------------------------------- links
-@dataclass
-class Link:
-    page: int  # page the link lives on
-    rect: "fitz.Rect"  # link area on that page (pt, top-left origin)
-    dpage: int  # destination page
-    dest: "fitz.Point"  # destination point on dpage (pt, TOP-LEFT origin, see _named_point)
-    text: str  # text under the link ("[12]", "Fig. 3", ...)
-    name: str = ""  # PDF named destination, e.g. "cite.gottesman97" (may be empty)
-    clip: object = field(default=None, repr=False, compare=False)  # cached (rect, kind) preview
-
-
-def _union(a, b):
-    """Rect union that (unlike Rect | Rect) does not ignore zero-height rects."""
-    return fitz.Rect(min(a.x0, b.x0), min(a.y0, b.y0), max(a.x1, b.x1), max(a.y1, b.y1))
-
-
-def _finite(*vals):
-    return all(isinstance(v, (int, float)) and math.isfinite(v) and abs(v) < 1e7 for v in vals)
-
-
-def name_kind(name):
-    for kind, rx in NAME_KINDS:
-        if rx.match(name or ""):
-            return kind
-    return None
-
-
-def _named_point(tm, info):
-    """Destination point of a Document.resolve_names() entry, in page space.
-
-    This is THE catch: resolve_names() (and the 'to' PyMuPDF attaches to named links) is in raw
-    PDF user space - origin bottom-left, y pointing up - whereas a direct GoTo link from
-    Page.get_links() is already in MuPDF page space (origin top-left).  hyperref/LaTeX papers use
-    named destinations for everything, so treating these y values as top-left mirrored every
-    destination vertically (previews showed the wrong text, Enter jumped to the wrong spot).
-    `tm` is the destination page's transformation_matrix (flips y, handles CropBox offsets).
-    """
-    to = info.get("to")
-    if to is None:  # e.g. {"dest": "/FitH 700"} or "/Fit"
-        toks = (info.get("dest") or "").split()
-        vals = []
-        for tk in toks[1:]:
-            try:
-                vals.append(float(tk))
-            except ValueError:
-                vals.append(None)  # "null"
-        kind = toks[0] if toks else ""
-        if kind == "/XYZ" and len(vals) >= 2:
-            to = (vals[0], vals[1])
-        elif kind in ("/FitH", "/FitBH") and vals:
-            to = (None, vals[0])
-        elif kind == "/FitR" and len(vals) >= 4:
-            to = (vals[0], vals[3])
-        else:
-            return fitz.Point(0, 0)  # /Fit, /FitV, ...: top of the page
-    x, y = to[0], to[1]
-    if y is None or not _finite(y):
-        return fitz.Point(0, 0)
-    x = x if (x is not None and _finite(x)) else 0.0
-    return fitz.Point(x, y) * tm
-
-
-def iter_page_links(doc):
-    """Yield the internal links of each page in turn (reading order within a page)."""
-    names = None
-    tms = {}  # page number -> transformation_matrix
-
-    def tm_of(p):
-        if p not in tms:
-            tms[p] = doc[p].transformation_matrix
-        return tms[p]
-
-    for pno in range(doc.page_count):
-        page = doc[pno]
-        raw = page.get_links()
-        if not raw:
-            yield []
-            continue
-        words = page.get_text("words")  # content-stream order == reading order for LaTeX
-        # index word centres by y once, so each link only inspects the words on its own lines
-        byy = sorted(((w[1] + w[3]) / 2, i, (w[0] + w[2]) / 2) for i, w in enumerate(words))
-        ys = [a[0] for a in byy]
-        found = []
-        for lk in raw:
-            dpage, pt, nm = -1, None, ""
-            kind = lk.get("kind")
-            if kind == fitz.LINK_GOTO:
-                # direct destination: PyMuPDF already reports it in page space (top-left origin)
-                dpage, to = lk.get("page", -1), lk.get("to")
-                if to is not None and _finite(to[0], to[1]):
-                    pt = fitz.Point(to)
-            elif kind == fitz.LINK_NAMED:
-                nm = lk.get("nameddest") or lk.get("name") or ""
-                info = None
-                try:
-                    if names is None:
-                        names = doc.resolve_names()
-                    info = names.get(nm) if nm else None
-                except Exception:
-                    names = names if names is not None else {}
-                if info:
-                    dpage = info.get("page", -1)
-                    if dpage is not None and 0 <= dpage < doc.page_count:
-                        pt = _named_point(tm_of(dpage), info)
-                elif lk.get("page") is not None and lk.get("to") is not None:
-                    # newer PyMuPDF resolves the name itself - same raw PDF space as above
-                    dpage = lk["page"]
-                    if 0 <= dpage < doc.page_count:
-                        pt = _named_point(tm_of(dpage), {"to": tuple(lk["to"])})
-            if dpage is None or dpage < 0 or dpage >= doc.page_count:
-                continue
-            r = fitz.Rect(lk["from"])
-            if r.width < 1 or r.height < 1:
-                continue
-            lo, hi = bisect.bisect_left(ys, r.y0), bisect.bisect_right(ys, r.y1)
-            idx = sorted(i for _, i, cx in byy[lo:hi] if r.x0 <= cx <= r.x1)
-            toks = [words[i][4] for i in idx]
-            key = idx[0] if idx else 10**6 + int(r.y0 * 10)
-            if pt is None:
-                pt = fitz.Point(0, 0)
-            found.append((key, r.x0, Link(pno, r, dpage, pt, " ".join(toks), nm)))
-        found.sort(key=lambda a: (a[0], a[1]))
-        yield [a[2] for a in found]
-
-
-def collect_links(doc):
-    """All internal links, in reading order (page by page, content-stream order)."""
-    return [lk for page_links in iter_page_links(doc) for lk in page_links]
-
-
-# ------------------------------------------------------------------ viewer
 class Viewer(QWidget):
-    presenting = False  # presentation mode (p): fullscreen, one slide at a time, size locked
-    slide = 0  # the slide on screen while presenting
+    presenting = False  # presentation mode (p)
+    slide = 0  # the slide shown while presenting
     _wheel = 0.0  # wheel delta collected towards one slide flip
-    _leave_page = None  # page to put back at the top once the window is restored to its size
+    _leave_page = None  # page to put back at the top once the window has its size back
 
     def __init__(self, path):
         super().__init__()
         self.path = path
-        self._sig = file_sig(path)  # taken first: a change while we read is caught by the watcher
-        self.doc = read_pdf(path)
-        if self.doc.needs_pass:
+        self._sig = file_sig(path)  # before reading: a change during the read is then caught
+        doc = read_pdf(path)
+        if doc.needs_pass:
             raise SystemExit("Encrypted PDFs are not supported.")
-        self.n = self.doc.page_count
-        if self.n == 0:
+        if doc.page_count == 0:
             raise SystemExit("Empty document.")
-        self.sizes = page_sizes(self.doc)
 
         self.zoom = 1.0
         self.sx = self.sy = 0.0
-        self.fit = "w"
+        self.fit = "w"  # "w" / "s" (fit width / height), "p" (presenting) or None (zoomed)
         self.invert = False
-        self.cache = OrderedDict()
-        self._lines = {}
-        self._mathflag = {}
-        self._cols = {}
-        self._refs = None
-        self._refs_done = False
-
-        self._links = []
-        self._link_iter = iter_page_links(self.doc)
-        QTimer.singleShot(0, self._pump_links)
-        self.sel = -1
+        self.cache = OrderedDict()  # (page, scale) -> rendered QImage
+        self.sel = -1  # selected link
         self.sel_active = False
-        self.preview = None  # (QPixmap, logical_w, logical_h)
-        self.preview_kind = ""  # what the preview shows: cite / eq / float / generic
+        self.preview = None  # (QImage, logical w, logical h)
+        self.preview_kind = ""
+        self._pv_cache = OrderedDict()  # (link, zoom, window size, dpr) -> (image, w, h, kind)
+        self._step = 1  # direction of the last / or ?
+        self._prefetch_timer = QTimer(self)
+        self._prefetch_timer.setSingleShot(True)
+        self._prefetch_timer.timeout.connect(self._prefetch)
         self.history = []
-        self.num = ""
+        self.num = ""  # digits typed so far
         self.num_timer = QTimer(self)
         self.num_timer.setSingleShot(True)
         self.num_timer.timeout.connect(self.commit_number)
 
-        self.search = None  # PageSearch while a search is active
-        self.help = False  # the help screen (backtick) is showing
-        self._toc = None  # [(level, title, page, (x, y) | None)], loaded when c is first pressed
+        self.search = None  # PageSearch while searching
+        self.s_cur = None  # (page, index) of the current match
+        self._s_wrapped = False
+        self._bar = None  # the search box, made on the first f
+        self.help = False
         self.toc_open = False
         self.toc_sel = self.toc_top = 0  # selected entry, first entry on screen
-        QTimer.singleShot(0, self._warm_help)  # load its font before the first backtick
-        self.s_cur = None  # (page, index) of the match we are on
-        self._s_wrapped = False
-        self._bar = SearchBar(self)
-        self._bar.submitted.connect(self._submit_search)
-        self._bar.cancelled.connect(self.close_search)
+        QTimer.singleShot(0, self._warm_help)
 
-        self.page_text = PageText(self.doc, WORD_FLAGS)
-        self.cursor = None  # (page, word) of the word cursor (v); None when it is not shown
-        self.anchor = None  # the other end of the selection while selecting (v / V in the cursor)
-        self.linewise = False  # the selection is whole lines (V)
-        self._want = 0.0  # x that j / k keep to, from the left edge of the column (vim's curswant)
-        self._pending = ""  # "i" / "a" typed while selecting: waiting for s or w
-        self.flash = ""  # a short message in the status line
+        self.cursor = None  # (page, word) of the word cursor (v)
+        self.anchor = None  # the other end of the selection
+        self.linewise = False  # V
+        self._want = 0.0  # x that j / k keep to, from the column's left edge (vim's curswant)
+        self._pending = ""  # i / a typed while selecting
+        self.flash = ""
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)
         self._flash_timer.timeout.connect(self._end_flash)
-        self._sync = None  # (page, [boxes]) a forward search highlights for a moment
+        self._sync = None  # (page, [boxes]) of a forward search while it is highlighted
         self._sync_timer = QTimer(self)
         self._sync_timer.setSingleShot(True)
         self._sync_timer.timeout.connect(self._end_sync)
-        self._ipc = None  # (socket, path, notifier): forward searches for this PDF arrive here
+        self._ipc = None  # (socket, path, notifier) that forward searches arrive on
 
+        self._use_doc(doc)
+        self.tree_sitter = PdfTreeSitter(self)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setWindowTitle(os.path.basename(path))
         self.resize(900, 1000)
-        self.tops = []
         self.relayout()
         self.apply_fit()
         self._restore_position()
-        self.tree_sitter = PdfTreeSitter(self)
         self._init_watch()
         self._listen()
 
-    def open_pdf(self, path):
-        """Replace the current PDF in this window, preserving the viewer instance."""
-        path = os.path.abspath(os.path.expanduser(path))
-        if path == os.path.abspath(self.path):
-            return
-        new_sig = file_sig(path)
-        new_doc = read_pdf(path)
-        if new_doc.needs_pass:
-            new_doc.close()
-            print("kpdf: encrypted PDFs are not supported", file=sys.stderr)
-            return
-        if new_doc.page_count == 0:
-            new_doc.close()
-            print("kpdf: empty document", file=sys.stderr)
-            return
-
-        self._save_position()
-        old_doc = self.doc
-        self.doc = new_doc
-        self.path = path
-        self._sig = new_sig
-        self.n = self.doc.page_count
-        self.sizes = page_sizes(self.doc)
-        self.zoom = 1.0
-        self.sx = self.sy = 0.0
-        self.fit = "w"
-        self.invert = False
+    def _use_doc(self, doc):
+        """Show doc, keeping nothing of the previous document: rendered pages, links, previews,
+        contents and the cursor's words all start over."""
+        self.doc = doc
+        self.n = doc.page_count
+        self.sizes = [(r.width, r.height) for r in (page.rect for page in doc)]
+        self.max_w = max(w for w, _ in self.sizes)
         self.cache.clear()
-        self._lines.clear()
-        self._mathflag.clear()
-        self._cols.clear()
-        self._refs = None
-        self._refs_done = False
-        self.__dict__.pop("_two", None)
-        self._links = []
-        self._link_iter = iter_page_links(self.doc)
+        self._cache_bytes = 0
+        self.previews = Previews(doc)
+        self._links = []  # grows page by page, see _scan_page
+        self._link_iter = iter_page_links(doc)
+        self._scanned = 0  # pages whose links are in self._links
         QTimer.singleShot(0, self._pump_links)
         self.sel = -1
         self.close_preview()
+        self._pv_cache.clear()
         self._toc = None
+        self.page_text = PageText(doc, WORD_FLAGS)
+
+    def open_pdf(self, path):
+        """Show another PDF in this window (the hotbar)."""
+        path = os.path.abspath(os.path.expanduser(path))
+        if path == os.path.abspath(self.path):
+            return
+        sig = file_sig(path)
+        doc = read_pdf(path)
+        problem = "encrypted PDFs are not supported" if doc.needs_pass else ""
+        problem = problem or ("empty document" if doc.page_count == 0 else "")
+        if problem:
+            doc.close()
+            print(f"kpdf: {problem}", file=sys.stderr)
+            return
+
+        self._save_position()
+        old = self.doc
+        self.path, self._sig = path, sig
+        self.zoom, self.sx, self.sy, self.fit, self.invert = 1.0, 0.0, 0.0, "w", False
+        self._use_doc(doc)
         self.toc_open = False
         self.history.clear()
-        self.num = ""
-        self.num_timer.stop()
+        self._drop_number()
         self.close_search()
         self.leave_cursor()
-        self.page_text = PageText(self.doc, WORD_FLAGS)
         self.help = False
-        self._s_wrapped = False
+        self._sync = None
         self.setWindowTitle(os.path.basename(path))
         self.relayout()
         self.apply_fit()
         self._restore_position()
-        old_doc.close()
+        old.close()
         self._watch_path()
-        self._sync = None
         self._listen()
-        if hasattr(self, "tree_sitter"):
-            self.tree_sitter.refresh()
+        self.tree_sitter.refresh()
         self.update()
 
     # ---- live reload: latexmk / vimtex rewrite the PDF, we notice and swap the new copy in
@@ -544,43 +287,23 @@ class Viewer(QWidget):
         self._sig = sig
         self.reload_document(new_doc)
 
-    def reload_document(self, new_doc):
-        """Swap in a freshly compiled copy of the same PDF, keeping the view where it was."""
-        if new_doc.needs_pass or new_doc.page_count == 0:
-            new_doc.close()
+    def reload_document(self, doc):
+        """Swap in a fresh compile of the same PDF, keeping the view and the cursor where they were."""
+        if doc.needs_pass or doc.page_count == 0:
+            doc.close()
             return
-        # anchor on the page and the fraction of it at the window centre, as _save_position does
-        cy = self.sy + self.height() / 2
-        anchor = self.page_at(cy)
-        frac = (cy - self.tops[anchor]) / (self.sizes[anchor][1] * self.zoom)
-
-        at = None  # where the cursor was: it is put back on the nearest word of the new copy
+        anchor, frac = self._anchor()
+        at = None
         if self.cursor is not None:
             x0, y0, x1, y1, _ = self.page_text.word(self.cursor)
             at = (self.cursor[0], (x0 + x1) / 2, (y0 + y1) / 2)
 
-        old_doc, old_sizes = self.doc, self.sizes
-        self.doc = new_doc
-        self.n = new_doc.page_count
-        self.sizes = page_sizes(new_doc)
-        self.cache.clear()
-        self._lines.clear()
-        self._mathflag.clear()
-        self._cols.clear()
-        self._refs = None
-        self._refs_done = False
-        self.__dict__.pop("_two", None)  # the cached one/two-column verdict
-        self._links = []
-        self._link_iter = iter_page_links(self.doc)
-        QTimer.singleShot(0, self._pump_links)
-        self.sel = -1  # link indices mean nothing in the new document
-        self._toc = None  # re-read (and the selection clamped) the next time it is shown
-        self.close_preview()
-        self.page_text = PageText(self.doc, WORD_FLAGS)
-        if at is not None:
+        old, old_sizes = self.doc, self.sizes
+        self._use_doc(doc)
+        if at is not None:  # back on the nearest word of the new copy
             pno = min(at[0], self.n - 1)
             k = self.page_text.word_at(pno, at[1], at[2])
-            self.anchor = None  # the other end's index means nothing in the new copy
+            self.anchor = None
             if k is None:
                 self.leave_cursor()
             else:
@@ -591,25 +314,24 @@ class Viewer(QWidget):
             self.show_slide(self.slide, push=False)
         else:
             self.relayout()
-            i = min(anchor, self.n - 1)
-            self.sy = self.tops[i] + frac * self.sizes[i][1] * self.zoom - self.height() / 2
-            self.clamp()
+            self._centre_on(min(anchor, self.n - 1), frac)
             if self.fit in ("w", "s") and self.sizes != old_sizes:
-                self.apply_fit()  # page size changed: refit, otherwise leave the zoom alone
+                self.apply_fit()  # the page size changed: refit, else keep the zoom
 
-        if self.search is not None:  # the old engine holds the old document: search again
-            needle = self.search.needle
-            self.search = PageSearch(self.doc, needle)
+        if self.search is not None:  # the old search holds the old document
+            self.search = PageSearch(self.doc, self.search.needle)
             self.s_cur = None
             self._s_wrapped = False
             QTimer.singleShot(0, lambda s=self.search: self._pump_search(s))
-        old_doc.close()
+        old.close()
         self.update()
 
     # ---- resume position (see state.py): three numbers per PDF, saved on close
     def _restore_position(self):
         pos = state.load(self.path)
-        if pos is None:
+        if pos is None:  # a new PDF starts at the top
+            self.sy = 0.0
+            self.clamp()
             return
         if pos.fit in ("w", "s"):
             self.fit = pos.fit
@@ -617,16 +339,11 @@ class Viewer(QWidget):
         else:
             self.fit = None
             self.set_zoom(float(pos.fit))
-        i = min(pos.page, self.n - 1)
-        # the middle of the window is the anchor, exactly as in set_zoom()
-        self.sy = self.tops[i] + pos.frac * self.sizes[i][1] * self.zoom - self.height() / 2
-        self.clamp()
+        self._centre_on(min(pos.page, self.n - 1), pos.frac)
         self.update()
 
     def _save_position(self):
-        cy = self.sy + self.height() / 2
-        i = self.page_at(cy)
-        frac = (cy - self.tops[i]) / (self.sizes[i][1] * self.zoom)
+        i, frac = self._anchor()
         fit = self.fit or f"{self.zoom:.3f}"
         state.save(self.path, state.Position(i, min(max(frac, 0.0), 1.0), fit))
 
@@ -637,33 +354,26 @@ class Viewer(QWidget):
         self._unlisten()
         super().closeEvent(e)
 
-    # ---- help screen (helptext.py says what is on it, helpview.py draws it
+    # ---- help screen (helptext.py says what is on it, helpview.py draws it)
     def _warm_help(self):
         help_layout(self.width(), self.height())
 
     def _toggle_help(self):
         self.help = not self.help
         if self.help:
-            self._bar.hide()  # the search box would sit on top of the dimmed screen
+            if self._bar is not None:
+                self._bar.hide()  # it would sit on top of the dimmed screen
         elif self.search is not None:
-            self._bar.show()
+            self.bar.show()
         self.update()
 
     # ---- table of contents (c): a panel on the left, the PDF's own outline
     @staticmethod
     def _toc_point(dest):
-        """(x, y) an outline entry points at in raw PDF user space (y up), or None.
-
-        get_toc() resolves LaTeX's named destinations like resolve_names() does, so the y is
-        flipped into page space by _named_point() when the entry is followed."""
-        if not isinstance(dest, dict):
-            return None
-        to = dest.get("to")
-        if to is not None and _finite(to[0], to[1]):
+        """(x, y) an outline entry points at, in raw PDF space (y up, see named_point), or None."""
+        to = dest.get("to") if isinstance(dest, dict) else None
+        if to is not None and finite(to[0], to[1]):
             return (float(to[0]), float(to[1]))
-        m = TOC_NAME_RE.search(str(dest.get("name") or ""))
-        if m and _finite(float(m.group(1)), float(m.group(2))):
-            return (float(m.group(1)), float(m.group(2)))
         return None
 
     def toc_entries(self):
@@ -687,8 +397,7 @@ class Viewer(QWidget):
 
     def _toc_geom(self):
         """(font, metrics, row height, rows that fit, panel width)."""
-        font = QFont("monospace", 10)
-        fm = QFontMetrics(font)
+        font, fm = mono(10)
         row_h = fm.lineSpacing() + 4
         w = int(min(max(self.width() * TOC_FRAC, TOC_MIN_W), TOC_MAX_W, self.width()))
         rows = max((self.height() - 22 - 2 * row_h) // row_h, 1)  # header above, status line below
@@ -746,7 +455,7 @@ class Viewer(QWidget):
         if pt is None:
             self.sy = top
         else:
-            y = _named_point(self.doc[pno].transformation_matrix, {"to": pt}).y
+            y = named_point(self.doc[pno].transformation_matrix, {"to": pt}).y
             y = min(max(y, 0.0), self.sizes[pno][1])
             self.sy = max(top, top + y * self.zoom - 0.2 * self.height())  # never above the page
         self.clamp()
@@ -812,9 +521,8 @@ class Viewer(QWidget):
             p.drawText(QRectF(10, 0, w - 20, row_h), mid | right, count)
             cw = fm.horizontalAdvance("M")
             pw = fm.horizontalAdvance("0" * len(str(self.n)))  # page-number column
-            num_font = QFont(font)  # entry numbers are italic: never mistaken for page numbers
-            num_font.setItalic(True)
-            nw = QFontMetrics(num_font).horizontalAdvance("0" * len(str(len(entries))))
+            num_font, num_fm = mono(10, italic=True)  # entry numbers: never taken for page numbers
+            nw = num_fm.horizontalAdvance("0" * len(str(len(entries))))
             y = float(row_h)
             for i in range(self.toc_top, min(self.toc_top + rows, len(entries))):
                 lvl, title, pno, _ = entries[i]
@@ -842,11 +550,10 @@ class Viewer(QWidget):
             self._enter_presentation()
 
     def _enter_presentation(self):
-        hotbar = getattr(self, "tree_sitter", None)
-        if hotbar is not None and hotbar.isVisible():
-            hotbar.hide()  # the PDF hotbar is not available while presenting
+        if self.tree_sitter.isVisible():  # no hotbar while presenting
+            self.tree_sitter.hide()
             self.setFocus()
-        self.leave_cursor()  # the slide is never scrolled, so there is no room for a cursor
+        self.leave_cursor()  # a slide never scrolls: no cursor
         self._pres_saved = (self.fit, self.zoom, self.history, self.isMaximized())
         self.history = []  # while presenting, history is a list of slide numbers
         self.close_preview()
@@ -921,10 +628,20 @@ class Viewer(QWidget):
         return True
 
     # ---- text search (search.py has the engine, searchbar.py the box at the top right)
+    @property
+    def bar(self):
+        """The search box, made on first use: building it is half of the window's startup."""
+        if self._bar is None:
+            self._bar = SearchBar(self)
+            self._bar.submitted.connect(self._submit_search)
+            self._bar.cancelled.connect(self.close_search)
+        return self._bar
+
     def close_search(self):
         self.search = None
         self.s_cur = None
-        self._bar.hide()
+        if self._bar is not None:
+            self._bar.hide()
         self.setFocus()
         self.update()
 
@@ -941,7 +658,7 @@ class Viewer(QWidget):
             QTimer.singleShot(0, lambda s=self.search: self._pump_search(s))
             hit = self._locate_from_view(True)
             if hit is None:
-                self._bar.set_info("no matches", ok=False)
+                self.bar.set_info("no matches", ok=False)
                 self.update()
             else:
                 self.push_history()  # Backspace returns to where the search started
@@ -965,13 +682,7 @@ class Viewer(QWidget):
 
     def _hit_view_rect(self, page, idx):
         r = self.search.rects(page)[idx]
-        z = self.zoom
-        return QRectF(
-            self.page_x(page) + r.x0 * z,
-            self.tops[page] + r.y0 * z - self.sy,
-            r.width * z,
-            r.height * z,
-        )
+        return self.view_rect(page, r.x0, r.y0, r.x1, r.y1)
 
     def search_step(self, forward):
         s = self.search
@@ -984,28 +695,19 @@ class Viewer(QWidget):
         else:
             hit = self._locate_from_view(forward)  # we scrolled away: search from where we are
         if hit is None:
-            self._bar.set_info("no matches", ok=False)
+            self.bar.set_info("no matches", ok=False)
         else:
             self._show_hit(*hit)
 
     def _show_hit(self, page, idx, wrapped=False):
         if self.presenting:
             self.show_slide(page, push=False)
-        r = self.search.rects(page)[idx]
-        z, h = self.zoom, self.height()
-        top, bottom = self.tops[page] + r.y0 * z, self.tops[page] + r.y1 * z
-        if top < self.sy + 0.15 * h or bottom > self.sy + 0.85 * h:  # not comfortably in view
-            self.sy = (top + bottom) / 2 - h / 2
-        x0 = self.page_x(page) + r.x0 * z
-        x1 = self.page_x(page) + r.x1 * z
-        if x0 < 0 or x1 > self.width():
-            self.sx += (x0 + x1) / 2 - self.width() / 2
+        self._show_box(self._hit_view_rect(page, idx))
         self.s_cur = (page, idx)
         self._s_wrapped = wrapped
         if self.cursor is not None:  # with the cursor shown, n / N carry it to the match
             self._place_cursor(self._word_at_hit(page, idx))
         self.close_preview()
-        self.clamp()
         self.update()
         self._update_search_info()
 
@@ -1014,17 +716,16 @@ class Viewer(QWidget):
         if s is None:
             return
         if s.done and s.total == 0:
-            self._bar.set_info("no matches", ok=False)
+            self.bar.set_info("no matches", ok=False)
             return
         total = f"{s.total}" if s.done else f"{s.total}+"
         n = s.ordinal(*self.s_cur) if self.s_cur is not None else None
         text = f"{n}/{total}" if n else total
-        self._bar.set_info(text + (" wrapped" if self._s_wrapped else ""))
+        self.bar.set_info(text + (" wrapped" if self._s_wrapped else ""))
 
-    def _draw_hits(self, p, i, x, y):
-        z = self.zoom
+    def _draw_hits(self, p, i):
         for k, r in enumerate(self.search.rects(i)):
-            box = QRectF(x + r.x0 * z, y + r.y0 * z, r.width * z, r.height * z)
+            box = self.view_rect(i, r.x0, r.y0, r.x1, r.y1)
             if self.s_cur == (i, k):
                 p.fillRect(box, HIT_CUR)
                 p.setPen(QPen(ACCENT, 1.5))
@@ -1034,13 +735,7 @@ class Viewer(QWidget):
 
     # ---- word cursor (v): a vim-style cursor on the text; v / V select from it, y yanks
     def _word_view_rect(self, pno, w):
-        z = self.zoom
-        return QRectF(
-            self.page_x(pno) + w[0] * z,
-            self.tops[pno] + w[1] * z - self.sy,
-            (w[2] - w[0]) * z,
-            (w[3] - w[1]) * z,
-        )
+        return self.view_rect(pno, *w[:4])
 
     def _on_screen(self, pno, w):
         r = self._word_view_rect(pno, w)
@@ -1238,11 +933,9 @@ class Viewer(QWidget):
         self.update()
         return True
 
-    def _draw_cursor(self, p, i, x, y):
-        z = self.zoom
-
+    def _draw_cursor(self, p, i):
         def box(r):
-            return QRectF(x + r[0] * z, y + r[1] * z, (r[2] - r[0]) * z, (r[3] - r[1]) * z)
+            return self.view_rect(i, *r[:4])
 
         sel = self.selection()
         if sel is not None and sel[0][0] <= i <= sel[1][0]:
@@ -1302,16 +995,11 @@ class Viewer(QWidget):
         if self.presenting:
             self.show_slide(page)
         else:
-            z, h = self.zoom, self.height()
-            top, bottom = self.tops[page] + first[1] * z, self.tops[page] + first[3] * z
-            if top < self.sy + 0.15 * h or bottom > self.sy + 0.85 * h:  # not comfortably in view
+            r = self.view_rect(page, *first)
+            if not self._comfortable(r):
                 self.push_history()  # Backspace comes back
                 self.close_preview()
-                self.sy = (top + bottom) / 2 - h / 2
-            x0, x1 = self.page_x(page) + first[0] * z, self.page_x(page) + first[2] * z
-            if x0 < 0 or x1 > self.width():
-                self.sx += (x0 + x1) / 2 - self.width() / 2
-            self.clamp()
+            self._show_box(r)
         if self.cursor is not None:  # with the cursor shown, it goes there too (as n / N do)
             k = self.page_text.word_at(page, first[0] + 1, (first[1] + first[3]) / 2)
             self._place_cursor(None if k is None else (page, k))
@@ -1324,11 +1012,10 @@ class Viewer(QWidget):
         self._sync = None
         self.update()
 
-    def _draw_sync(self, p, x, y):
-        z = self.zoom
-        for x0, y0, x1, y1 in self._sync[1]:
-            r = QRectF(x + x0 * z, y + y0 * z, (x1 - x0) * z, (y1 - y0) * z)
-            p.fillRect(r.adjusted(-2, -1, 2, 1), SYNC)
+    def _draw_sync(self, p):
+        pno, boxes = self._sync
+        for b in boxes:
+            p.fillRect(self.view_rect(pno, *b).adjusted(-2, -1, 2, 1), SYNC)
 
     def inverse_search(self):
         """E: open the source line of the word under the cursor (else the first word on screen)."""
@@ -1346,23 +1033,40 @@ class Viewer(QWidget):
         ok, _ = QProcess.startDetached(argv[0], argv[1:])
         self.say(f"{os.path.basename(src.input)}:{src.line}" if ok else f"cannot run {argv[0]}")
 
-    # ---- links are collected lazily: the window shows first, pages are scanned in idle time
-    def _pump_links(self):
+    # ---- links are scanned a page at a time in idle time; / and ? scan ahead only as they need
+    def _scan_page(self):
+        """Add the next page's links.  False once every page is done."""
         if self._link_iter is None:
-            return
+            return False
         try:
             self._links.extend(next(self._link_iter))
         except StopIteration:
             self._link_iter = None
-            return
-        QTimer.singleShot(0, self._pump_links)
+            return False
+        self._scanned += 1
+        return True
+
+    def _pump_links(self):
+        """Idle work after opening, a page per call: the links, then the References heading."""
+        if self._scan_page() or self.previews.refs_step():
+            QTimer.singleShot(0, self._pump_links)
+
+    def _scan_through(self, page):
+        while self._scanned <= page and self._scan_page():
+            pass
+
+    def _links_from(self, i):
+        """(index, link) from link i on, scanning further pages when they are needed."""
+        while i < len(self._links) or self._scan_page():
+            if i < len(self._links):
+                yield i, self._links[i]
+                i += 1
 
     @property
     def links(self):
-        if self._link_iter is not None:  # link navigation needs the full list now
-            for page_links in self._link_iter:
-                self._links.extend(page_links)
-            self._link_iter = None
+        """Every link: scans the rest of the document."""
+        while self._scan_page():
+            pass
         return self._links
 
     # Tab must reach keyPressEvent instead of moving focus
@@ -1377,8 +1081,7 @@ class Viewer(QWidget):
             self.tops.append(y)
             y += h * self.zoom + GAP
         self.total_h = y
-        maxw = max(w for w, _ in self.sizes)
-        self.content_w = max(maxw * self.zoom + 2 * GAP, self.width())
+        self.content_w = max(self.max_w * self.zoom + 2 * GAP, self.width())
         self.clamp()
 
     def clamp(self):
@@ -1400,27 +1103,52 @@ class Viewer(QWidget):
     def page_x(self, i):
         return (self.content_w - self.sizes[i][0] * self.zoom) / 2 - self.sx
 
-    def link_view_rect(self, L):
-        x = self.page_x(L.page) + L.rect.x0 * self.zoom
-        y = self.tops[L.page] + L.rect.y0 * self.zoom - self.sy
-        return QRectF(x, y, L.rect.width * self.zoom, L.rect.height * self.zoom)
+    def view_rect(self, pno, x0, y0, x1, y1):
+        """A box on page pno, in PDF points, in window pixels."""
+        z = self.zoom
+        x, y = self.page_x(pno), self.tops[pno] - self.sy
+        return QRectF(x + x0 * z, y + y0 * z, (x1 - x0) * z, (y1 - y0) * z)
 
-    def set_zoom(self, z):
-        z = min(max(z, 0.1), 8.0)
+    def link_view_rect(self, L):
+        r = L.rect
+        return self.view_rect(L.page, r.x0, r.y0, r.x1, r.y1)
+
+    def _comfortable(self, r):
+        """Is the window rect r well inside the window, not near its top or bottom edge?"""
+        return r.top() >= 0.15 * self.height() and r.bottom() <= 0.85 * self.height()
+
+    def _show_box(self, r):
+        """Centre the window rect r: vertically unless it is comfortably in view, sideways if it is
+        cut off."""
+        if not self._comfortable(r):
+            self.sy += r.center().y() - self.height() / 2
+        if r.left() < 0 or r.right() > self.width():
+            self.sx += r.center().x() - self.width() / 2
+        self.clamp()
+
+    def _anchor(self):
+        """(page, fraction down it) at the middle of the window, the point that zooming, reloads
+        and the saved position keep still."""
         cy = self.sy + self.height() / 2
         i = self.page_at(cy)
-        frac = (cy - self.tops[i]) / (self.sizes[i][1] * self.zoom)
-        fx = (self.sx + self.width() / 2) / self.content_w
-        self.zoom = z
-        self.relayout()
-        self.sy = self.tops[i] + frac * self.sizes[i][1] * z - self.height() / 2
-        self.sx = fx * self.content_w - self.width() / 2
+        return i, (cy - self.tops[i]) / (self.sizes[i][1] * self.zoom)
+
+    def _centre_on(self, i, frac):
+        self.sy = self.tops[i] + frac * self.sizes[i][1] * self.zoom - self.height() / 2
         self.clamp()
+
+    def set_zoom(self, z):
+        i, frac = self._anchor()
+        fx = (self.sx + self.width() / 2) / self.content_w
+        self.zoom = min(max(z, 0.1), 8.0)
+        self.relayout()
+        self.sx = fx * self.content_w - self.width() / 2
+        self._centre_on(i, frac)
         self.update()
 
     def apply_fit(self):
         if self.fit == "w":
-            self.set_zoom((self.width() - 2 * GAP) / max(w for w, _ in self.sizes))
+            self.set_zoom((self.width() - 2 * GAP) / self.max_w)
         elif self.fit == "s":
             i = self.current_page()
             self.set_zoom((self.height() - 2 * GAP) / self.sizes[i][1])
@@ -1431,36 +1159,42 @@ class Viewer(QWidget):
             self.show_slide(self.slide, push=False)
 
     def resizeEvent(self, e):
-        self._bar.place()
-        if hasattr(self, "tree_sitter"):
-            self.tree_sitter.resize_to_parent()
+        at_top = self.sy <= 0  # refitting keeps the window centre still: the top would slip away
+        if self._bar is not None:
+            self._bar.place()
+        self.tree_sitter.resize_to_parent()
         self.relayout()
         if self.fit:
             self.apply_fit()
+        if at_top and not self.presenting:
+            self.sy = 0.0
+            self.clamp()
         if self.sel_active:
-            self.build_preview(self.links[self.sel])
+            self.build_preview(self.sel)
         if self._leave_page is not None:
             self.goto_page(self._leave_page, push=False)
 
     # ----------------------------------------------------------- rendering
-    def page_image(self, i):
+    def render(self, pno, scale, clip=None):
+        """A page (or the clip of it) as a QImage, at scale times its size in pt."""
         dpr = self.devicePixelRatioF()
-        key = (i, round(self.zoom * dpr, 4))
+        m = fitz.Matrix(scale * dpr, scale * dpr)
+        pix = self.doc[pno].get_pixmap(matrix=m, clip=clip, alpha=False)
+        fmt = QImage.Format.Format_RGB888
+        img = QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
+        img.setDevicePixelRatio(dpr)
+        return img
+
+    def page_image(self, i):
+        key = (i, round(self.zoom * self.devicePixelRatioF(), 4))
         img = self.cache.get(key)
         if img is not None:
             self.cache.move_to_end(key)
             return img
-        s = self.zoom * dpr
-        pix = self.doc[i].get_pixmap(matrix=fitz.Matrix(s, s), alpha=False)
-        img = QImage(
-            pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888
-        ).copy()
-        img.setDevicePixelRatio(dpr)
-        self.cache[key] = img
-        total = sum(v.sizeInBytes() for v in self.cache.values())
-        while len(self.cache) > 2 and total > CACHE_BYTES:
-            _, old = self.cache.popitem(last=False)
-            total -= old.sizeInBytes()
+        img = self.cache[key] = self.render(i, self.zoom)
+        self._cache_bytes += img.sizeInBytes()
+        while len(self.cache) > 2 and self._cache_bytes > CACHE_BYTES:
+            self._cache_bytes -= self.cache.popitem(last=False)[1].sizeInBytes()
         return img
 
     def _invert_rect(self, p, r):
@@ -1471,7 +1205,7 @@ class Viewer(QWidget):
 
     def paintEvent(self, ev):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(0, 0, 0) if self.presenting else BG)
+        p.fillRect(self.rect(), Qt.GlobalColor.black if self.presenting else BG)
         vw, vh = self.width(), self.height()
 
         i = self.page_at(self.sy)
@@ -1487,22 +1221,22 @@ class Viewer(QWidget):
                 if self.invert:
                     self._invert_rect(p, r)
                 if self.search is not None:
-                    self._draw_hits(p, i, x, y)
+                    self._draw_hits(p, i)
                 if self._sync is not None and self._sync[0] == i:
-                    self._draw_sync(p, x, y)
+                    self._draw_sync(p)
                 if self.cursor is not None:
-                    self._draw_cursor(p, i, x, y)
+                    self._draw_cursor(p, i)
             i += 1
 
         link = self._links[self.sel] if 0 <= self.sel < len(self._links) else None
         if self.sel_active and link is not None:
             r = self.link_view_rect(link)
-            p.fillRect(r, QColor(140, 100, 167, 90))
+            p.fillRect(r, LINK_FILL)
             p.setPen(QPen(ACCENT, 1.5))
             p.drawRect(r)
 
             if self.preview is not None and self.link_visible(self.sel):
-                pix, w, h = self.preview
+                img, w, h = self.preview
                 x = min(max(r.left() - 16, 8), max(8, vw - w - 8))
                 below, above = vh - r.bottom() - 12, r.top() - 12
                 if h + 8 <= below:
@@ -1513,7 +1247,7 @@ class Viewer(QWidget):
                     y = min(r.bottom() + 8, vh - h - 8)
                 y = max(y, 8)
                 p.fillRect(QRectF(x - 3, y - 3, w + 6, h + 6), ACCENT)
-                p.drawPixmap(QPointF(x, y), pix)
+                p.drawImage(QPointF(x, y), img)
                 if self.invert:
                     self._invert_rect(p, QRectF(x, y, w, h))
 
@@ -1526,7 +1260,8 @@ class Viewer(QWidget):
             txt += f" :{self.num} "
         if self.sel_active and link is not None:
             kind = f" {self.preview_kind}" if self.preview_kind else ""
-            txt += f" link {self.sel + 1}/{len(self._links)} -> p.{link.dpage + 1}{kind} "
+            more = "+" if self._link_iter is not None else ""  # still being scanned
+            txt += f" link {self.sel + 1}/{len(self._links)}{more} -> p.{link.dpage + 1}{kind} "
         if self.cursor is not None:
             mode = "CURSOR" if self.anchor is None else "VISUAL"
             txt += f" -- {mode}{' LINE' if self.anchor is not None and self.linewise else ''} -- "
@@ -1535,11 +1270,11 @@ class Viewer(QWidget):
         if self.presenting:  # zen: only a page number being typed is shown
             txt = f" :{self.num} " if self.num else ""
         if txt:
-            p.setFont(QFont("monospace", 10))
-            w = p.fontMetrics().horizontalAdvance(txt) + 8
-            bar = QRectF(0, vh - 22, w, 22)
-            p.fillRect(bar, QColor(0, 0, 0, 180))
-            p.setPen(QColor(230, 230, 230))
+            font, fm = mono(10)
+            p.setFont(font)
+            bar = QRectF(0, vh - 22, fm.horizontalAdvance(txt) + 8, 22)
+            p.fillRect(bar, STATUS_BG)
+            p.setPen(STATUS_FG)
             p.drawText(bar, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, txt)
 
         if self.help:
@@ -1638,30 +1373,31 @@ class Viewer(QWidget):
 
     # --------------------------------------------------------------- links
     def link_visible(self, i):
-        r = self.link_view_rect(self.links[i])
+        r = self.link_view_rect(self._links[i])
         return (
             r.bottom() > 0 and r.top() < self.height() and r.right() > 0 and r.left() < self.width()
         )
 
     def entry_link(self, d):
-        """Pick the link to start cycling from when nothing sensible is selected."""
+        """Where cycling starts when no selected link is on screen: the first link reaching below
+        the top of the window (d > 0) or the last one starting above its bottom.  None: no links."""
         lo, hi = self.sy, self.sy + self.height()
         if d > 0:
-            for i, L in enumerate(self.links):
+            for i, L in self._links_from(0):
                 if self.tops[L.page] + L.rect.y1 * self.zoom >= lo:
                     return i
-            return 0
-        for i in range(len(self.links) - 1, -1, -1):
-            L = self.links[i]
+            return 0 if self._links else None
+        self._scan_through(self.page_at(hi))  # links on later pages all start below the window
+        for i in range(len(self._links) - 1, -1, -1):
+            L = self._links[i]
             if self.tops[L.page] + L.rect.y0 * self.zoom <= hi:
                 return i
-        return len(self.links) - 1
+        return len(self.links) - 1 if self.links else None
 
     def cycle(self, d):
-        if not self.links:
-            return
-        if self.presenting:  # only the links on the slide being shown
-            here = [i for i, L in enumerate(self.links) if L.page == self.slide]
+        if self.presenting:  # only the links on the slide shown
+            self._scan_through(self.slide)
+            here = [i for i, L in enumerate(self._links) if L.page == self.slide]
             if not here:
                 return
             if self.sel in here:
@@ -1669,16 +1405,48 @@ class Viewer(QWidget):
             else:
                 i = here[0] if d > 0 else here[-1]
         elif self.sel >= 0 and self.link_visible(self.sel):
-            i = (self.sel + d) % len(self.links)
+            i = self._neighbour(d)
         else:
             i = self.entry_link(d)
+            if i is None:
+                return
         self.sel = i
         self.sel_active = True
-        L = self.links[i]
-        self.build_preview(L)
+        self.build_preview(i)
         if not self.presenting:
-            self.ensure_visible(L)
+            self.ensure_visible(self._links[i])
         self.update()
+        self._step = d
+        self._prefetch_timer.start(PREFETCH_MS)
+
+    def _neighbour(self, d, wrap=True):
+        """The link after (d > 0) or before the selected one, wrapping around the document."""
+        if d > 0:
+            i = next((j for j, _ in self._links_from(self.sel + 1)), None)
+            return 0 if i is None and wrap else i
+        if self.sel > 0:
+            return self.sel - 1
+        return len(self.links) - 1 if wrap else None
+
+    def _prefetch(self):
+        """Ready the next preview in the direction of the last / or ?, and the page it is on: a
+        figure or an equation on a page not looked at yet takes up to a few hundred ms to find."""
+        if not self.sel_active or self.presenting:
+            return
+        i = self._neighbour(self._step, wrap=self._link_iter is None)  # never a full scan here
+        if i is None:
+            return
+        try:
+            img, w, h, _ = self._preview_image(i)
+            saved = self.sx, self.sy, self.preview
+            self.preview = (img, w, h)
+            self.ensure_visible(self._links[i])  # only to see where the press will scroll to
+            top = self.sy
+            self.sx, self.sy, self.preview = saved
+            for pno in range(self.page_at(top), self.page_at(top + self.height()) + 1):
+                self.page_image(pno)
+        except Exception as ex:
+            print(f"preview failed: {ex!r}", file=sys.stderr)
 
     def ensure_visible(self, L):
         vh, vw = self.height(), self.width()
@@ -1698,7 +1466,7 @@ class Viewer(QWidget):
                 self.clamp()
 
     def follow(self, i):
-        L = self.links[i]
+        L = self._links[i]
         self.push_history()
         self.close_preview()
         if self.presenting:
@@ -1710,429 +1478,26 @@ class Viewer(QWidget):
         self.clamp()
         self.update()
 
-    # ------------------------------------------------------ preview content
-    def lines_of(self, pno):
-        """[(Rect, text)] for every text line on a page (cached)."""
-        if pno not in self._lines:
-            out, flags = [], []
-            for b in self.doc[pno].get_text("dict", flags=TEXT_FLAGS)["blocks"]:
-                if b.get("type") != 0:
-                    continue
-                for ln in b["lines"]:
-                    t = "".join(s["text"] for s in ln["spans"]).strip()
-                    if t:
-                        out.append((fitz.Rect(ln["bbox"]), t))
-                        flags.append(
-                            any(MATH_FONT_RE.search(s.get("font", "")) for s in ln["spans"])
-                            or any(
-                                c in MATH_CHARS
-                                or "\u0370" <= c <= "\u03ff"
-                                or "\uf000" <= c <= "\uf8ff"
-                                for c in t
-                            )
-                        )
-            self._lines[pno] = out
-            self._mathflag[pno] = flags
-        return self._lines[pno]
+    def _preview_image(self, i):
+        """(image, logical w, logical h, kind) of link i's preview at the current size (cached)."""
+        key = (i, self.zoom, self.width(), self.height(), self.devicePixelRatioF())
+        hit = self._pv_cache.get(key)
+        if hit is None:
+            L = self._links[i]
+            clip, kind = self.previews.clip(L)
+            s = min(max(self.zoom, PREVIEW_MIN_SCALE), 0.92 * self.width() / clip.width)
+            s = max(min(s, 0.65 * self.height() / clip.height), 0.4)
+            img = self.render(L.dpage, s, clip)
+            dpr = img.devicePixelRatio()
+            hit = self._pv_cache[key] = (img, img.width() / dpr, img.height() / dpr, kind)
+            if len(self._pv_cache) > 4:
+                self._pv_cache.popitem(last=False)
+        return hit
 
-    def refs_start(self):
-        """(page, y) of the last 'References' heading in the document, or None."""
-        if not self._refs_done:
-            self._refs_done = True
-            for pno in range(self.n - 1, -1, -1):
-                hits = [(r.y0, r.x0) for r, t in self.lines_of(pno) if REFS_RE.match(t)]
-                if hits:
-                    y, x = max(hits)
-                    self._refs = (pno, y, x)
-                    break
-        return self._refs
-
-    def in_refs(self, pno, x, y):
-        """True if (x, y) on page pno lies after the 'References' heading (column-aware)."""
-        refs = self.refs_start()
-        if not refs:
-            return False
-        if pno != refs[0]:
-            return pno > refs[0]
-        c, cr = self.column(pno, x), self.column(pno, refs[2])
-        if c == cr:
-            return y >= refs[1] - 2
-        return c[0] > cr[0]  # a later column on the same page
-
-    def _page_layout(self, pno):
-        """'two' / 'one' / None (too little text to tell).
-
-        A two-column page has long lines on both sides of the gutter and (almost) none crossing it;
-        a one-column page has body lines that all cross the middle.  Counting *short* fragments
-        instead (as math-heavy one-column pages are full of them) gives false positives."""
-        W = self.doc[pno].rect.width
-        long_ = [r for r, _ in self.lines_of(pno) if r.width >= 0.25 * W]
-        if len(long_) < 10:
-            return None
-        left = [r for r in long_ if r.x1 <= 0.55 * W]
-        right = [r for r in long_ if r.x0 >= 0.45 * W]
-        cross = len(long_) - len(left) - len(right)
-        return "two" if len(left) >= 5 and len(right) >= 5 and cross < 0.3 * len(long_) else "one"
-
-    def _doc_two_column(self):
-        if not hasattr(self, "_two"):
-            votes = [self._page_layout(p) for p in range(0, self.n, max(1, self.n // 12))]
-            votes = [v for v in votes if v]
-            self._two = votes.count("two") * 2 > len(votes)
-        return self._two
-
-    def columns(self, pno):
-        """[(x0, x1), ...] text columns of a page (two for two-column papers), cached.
-
-        Edges are percentiles over the *long* lines only, so a centred page number, a title or a
-        short heading cannot drag a column edge across the gutter."""
-        if pno not in self._cols:
-            W = self.doc[pno].rect.width
-            rs = [r for r, _ in self.lines_of(pno)]
-            cols = [(0.0, W)]
-
-            def edges(grp):
-                long_ = [r for r in grp if r.width >= 0.2 * W] or grp
-                xs0 = sorted(r.x0 for r in long_)
-                xs1 = sorted(r.x1 for r in long_)
-                return xs0[int(0.1 * (len(xs0) - 1))], xs1[int(round(0.9 * (len(xs1) - 1)))]
-
-            if rs:
-                layout = self._page_layout(pno) or ("two" if self._doc_two_column() else "one")
-                cols = [edges(rs)]
-                if layout == "two":
-                    left = [r for r in rs if r.x1 <= 0.55 * W]
-                    right = [r for r in rs if r.x0 >= 0.45 * W]
-                    if left and right:
-                        lcol, r_ = edges(left), edges(right)
-                        if lcol[1] < r_[0]:
-                            cols = [lcol, r_]
-            self._cols[pno] = cols
-        return self._cols[pno]
-
-    def column(self, pno, x):
-        """x-range of the text column containing x (handles two-column papers)."""
-        cols = self.columns(pno)
-        if len(cols) == 1:
-            return cols[0]
-        return cols[0] if x < (cols[0][1] + cols[1][0]) / 2 else cols[1]
-
-    def near_line(self, pno, d, cx0, cx1):
-        """First text line in the column whose centre lies below the anchor."""
-        col = [(r, t) for r, t in self.lines_of(pno) if r.x0 >= cx0 - 4 and r.x1 <= cx1 + 4]
-        col.sort(key=lambda a: (a[0].y0, a[0].x0))
-        for r, t in col:
-            if (r.y0 + r.y1) / 2 > d.y + 1:
-                return r, t
-        return None, ""
-
-    def classify(self, L, cx0, cx1):
-        d, t = L.dest, L.text.lower()
-        nk = name_kind(L.name)
-        if nk:
-            return nk
-        if self.in_refs(L.dpage, d.x, d.y):
-            return "cite"
-        near_r, near_t = self.near_line(L.dpage, d, cx0, cx1)
-        if near_r is not None and re.match(r"^\s*\[\d+\]", near_t):
-            return "cite"
-        if re.search(r"fig|table|tab\.|algorithm", t) or self.find_caption(L.dpage, d, 40):
-            return "float"
-        if re.search(r"\beqs?\b|equation|^\(\s*\d", t):
-            return "eq"
-        for r, tx in self.lines_of(L.dpage):
-            if d.y - 6 <= r.y0 <= d.y + EQ_BELOW and r.x1 >= cx1 - 30 and EQNUM_RE.search(tx):
-                return "eq"
-        if re.fullmatch(r"\[[\d,\s\-–]+\]", t) or "et al" in t:
-            return "cite"
-        return "generic"
-
-    def find_caption(self, pno, d, tol):
-        best = None
-        for r, t in self.lines_of(pno):
-            if CAP_RE.match(t) and d.y - tol <= r.y0 <= d.y + max(tol, 520):
-                if tol < 520 and abs(r.y0 - d.y) > tol:
-                    continue
-                if best is None or abs(r.y0 - d.y) < abs(best.y0 - d.y):
-                    best = r
-        return best
-
-    @staticmethod
-    def cite_label(L):
-        """'[12]' / '[2,' / '3].' -> '12' / '2' / '3'; None for author-year links."""
-        m = CITE_NUM_RE.match(L.text)
-        return m.group(1) if m else None
-
-    def cite_span(self, pno, d, cx0, cx1, label=None):
-        col = [(r, t) for r, t in self.lines_of(pno) if r.x0 >= cx0 - 4 and r.x1 <= cx1 + 4]
-        col.sort(key=lambda a: (a[0].y0, a[0].x0))
-        start = next((i for i, (r, _) in enumerate(col) if (r.y0 + r.y1) / 2 > d.y + 1), None)
-        if label:
-            # The anchor sits a little above its entry, but exactly where depends on the class file.
-            # If the entry we landed on does not carry the number we followed, trust the number.
-            lab = re.escape(label)
-            pat = re.compile(rf"^\s*(?:\[{lab}\]|\({lab}\)|{lab}[.)]\s)")
-            if start is None or not pat.match(col[start][1]):
-                # never "correct" onto a numbered section heading: only accept entries in the reference list
-                cand = [
-                    i
-                    for i, (r, t) in enumerate(col)
-                    if pat.match(t)
-                    and abs(r.y0 - d.y) < 160
-                    and (self.in_refs(pno, r.x0, r.y0) or t.lstrip().startswith("["))
-                ]
-                if cand:
-                    start = min(cand, key=lambda i: abs(col[i][0].y0 - d.y))
-        if start is None:
-            return d.y - 4, d.y + 70
-        rows = []
-        for r, t in col[start:]:
-            if rows and abs(r.y0 - rows[-1]["y0"]) < 3:
-                rows[-1]["r"] = _union(rows[-1]["r"], r)
-                rows[-1]["t"] += " " + t
-                rows[-1]["x0"] = min(rows[-1]["x0"], r.x0)
-            else:
-                rows.append({"y0": r.y0, "r": fitz.Rect(r), "t": t, "x0": r.x0})
-            if len(rows) > 12:
-                break
-        first = rows[0]
-        lh = max(first["r"].height, 6.0)
-        hanging = len(rows) > 1 and rows[1]["x0"] > first["x0"] + 3
-        end = first["r"].y1
-        for i, row in enumerate(rows[1:], 1):
-            if row["r"].y0 - end > 0.9 * lh:
-                break
-            if LABEL_RE.match(row["t"]):
-                break
-            if hanging and row["x0"] <= first["x0"] + 1.5:
-                break
-            end = row["r"].y1
-            if i >= 7:
-                break
-        return first["r"].y0 - 3, end + 3
-
-    def float_rect(self, pno, d):
-        """Rect of the figure/table whose caption is near the anchor, or None."""
-        page = self.doc[pno]
-        P = page.rect
-        cap = self.find_caption(pno, d, 40) or self.find_caption(pno, d, 520)
-        if cap is None:
-            return None
-        lines = self.lines_of(pno)
-        lh = max(cap.height, 6.0)
-        region = fitz.Rect(cap)
-        for r, _ in sorted(lines, key=lambda a: a[0].y0):
-            if (
-                r.y0 > region.y1 - 0.5
-                and r.y0 - region.y1 < 0.6 * lh
-                and min(r.x1, region.x1) - max(r.x0, region.x0) > 0.5 * min(r.width, region.width)
-                and region.height < 12 * lh
-            ):
-                region = _union(region, r)
-        cap_rect = fitz.Rect(region)
-
-        gr = []
-        with contextlib.suppress(Exception):
-            gr += [fitz.Rect(im["bbox"]) for im in page.get_image_info()]
-        with contextlib.suppress(Exception):
-            draw = getattr(page, "get_cdrawings", page.get_drawings)  # the lighter variant
-            gr += [fitz.Rect(dr["rect"]) for dr in draw()]
-        gr = [g for g in gr if not (g.width > 0.95 * P.width and g.height > 0.8 * P.height)]
-
-        def touches(g, reg):
-            ox = min(g.x1, reg.x1) - max(g.x0, reg.x0)
-            if ox < 0.2 * min(max(g.width, 1.0), reg.width):
-                return False
-            return max(g.y0 - reg.y1, reg.y0 - g.y1, 0) <= 40
-
-        used, changed = set(), True
-        while changed:
-            changed = False
-            for i, g in enumerate(gr):
-                if i not in used and touches(g, region):
-                    region = _union(region, g)
-                    used.add(i)
-                    changed = True
-
-        if not used:  # nothing graphical found: guess by caption type
-            first = next((t for r, t in lines if abs(r.y0 - cap.y0) < 0.5), "")
-            if re.match(r"^\s*tab", first, re.I):
-                region = fitz.Rect(cap_rect.x0, cap_rect.y0 - 6, cap_rect.x1, cap_rect.y1 + 160)
-            else:
-                region = fitz.Rect(cap_rect.x0, cap_rect.y0 - 260, cap_rect.x1, cap_rect.y1 + 6)
-
-        region = fitz.Rect(region.x0 - 8, region.y0 - 10, region.x1 + 8, region.y1 + 6)
-        if region.height > FLOAT_MAX_H:
-            region.y0 = (
-                region.y1 - FLOAT_MAX_H if cap.y0 > (region.y0 + region.y1) / 2 else region.y0
-            )
-            region.y1 = min(region.y1, region.y0 + FLOAT_MAX_H)
-        region.intersect(P)
-        return region
-
-    @staticmethod
-    def eq_label(L):
-        """'(4)' / 'Eq. 4' / '2.1.' -> '4' / '4' / '2.1' (the number printed next to the equation)."""
-        m = LINK_NUM_RE.search(L.text)
-        return m.group(0) if m else None
-
-    def eq_clip(self, L, cx0, cx1):
-        """Rect of the displayed equation a link points at, or None if it cannot be found.
-
-        Strategy: find the equation number "(N)" at the right margin that belongs to the link
-        (matching the number in the link text if there is one, else the closest to the anchor),
-        then grow the region up and down over neighbouring math rows until we hit a body-text
-        line, a gap that is too large, or another equation's number.
-        """
-        lines = self.lines_of(L.dpage)
-        if not lines:
-            return None
-        spans = [
-            (cx0, cx1),
-            (min(r.x0 for r, _ in lines), max(r.x1 for r, _ in lines)),
-        ]  # column, then page
-        for n, (x0, x1) in enumerate(spans):
-            clip = self._eq_in_span(L, x0, x1, strict=bool(n))
-            if clip is not None:
-                return clip
-        return None
-
-    def _eq_in_span(self, L, x0, x1, strict=False):
-        d, label = L.dest, self.eq_label(L)
-        lines = self.lines_of(L.dpage)
-        flags = self._mathflag[L.dpage]
-        col = [
-            (r, t, flags[i]) for i, (r, t) in enumerate(lines) if r.x0 >= x0 - 4 and r.x1 <= x1 + 4
-        ]
-        col.sort(key=lambda a: (a[0].y0, a[0].x0))
-        if not col:
-            return None
-        lh = statistics.median(r.height for r, _, _ in col)
-
-        tags = []  # (rect, "3") for every equation number in the span
-        for r, t, _ in col:
-            ts = t.strip()
-            if r.x1 < x1 - 40:  # equation numbers are flush right
-                continue
-            if TAG_RE.match(ts) or (
-                EQNUM_RE.search(ts) and len(re.findall(r"[A-Za-z]{3,}", ts)) < 4
-            ):
-                m = TAG_NUM_RE.search(ts)
-                tags.append((r, m.group(1) if m else ""))
-
-        def dy(r):  # the anchor sits ~one baselineskip above the equation
-            return abs((r.y0 + r.y1) / 2 - d.y - 12)
-
-        if strict:  # whole-page pass (display spanning both columns)
-            cand = [(r, n) for r, n in tags if label and n == label and dy(r) < 40]
-        else:
-            near = [(r, n) for r, n in tags if abs((r.y0 + r.y1) / 2 - d.y) < 250]
-            cand = [(r, n) for r, n in near if label and n == label] or [
-                (r, n) for r, n in near if -30 <= (r.y0 + r.y1) / 2 - d.y <= 150
-            ]
-        if not cand:
-            return None
-        tag = min(cand, key=lambda a: dy(a[0]))[0]
-
-        rows = []  # [union rect, has_tag, text, has_math]
-        for r, t, m in col:
-            if rows and min(rows[-1][0].y1, r.y1) - max(rows[-1][0].y0, r.y0) > 0.3 * min(
-                rows[-1][0].height, r.height
-            ):
-                rows[-1][0] = _union(rows[-1][0], r)
-                rows[-1][2] += " " + t
-                rows[-1][3] = rows[-1][3] or m
-            else:
-                rows.append([fitz.Rect(r), False, t, m])
-        ti = None
-        for i, row in enumerate(rows):
-            for r, _ in tags:
-                if row[0].y0 - 1 <= (r.y0 + r.y1) / 2 <= row[0].y1 + 1:
-                    row[1] = True
-            if row[0].y0 - 1 <= (tag.y0 + tag.y1) / 2 <= row[0].y1 + 1:
-                ti = i
-        if ti is None:
-            return None
-
-        def prose(row):
-            """Running text rather than math.  TeX sets the line before a display flush with a
-            much smaller gap when it is short, so spacing alone cannot be trusted."""
-            if len(re.findall(r"[A-Za-z]{3,}", row[2])) >= 5:
-                return True
-            return not row[3] and row[0].x0 <= x0 + 2  # flush-left and no math font
-
-        thr = 1.0 * lh
-        lo = hi = ti
-        while (
-            lo > 0
-            and rows[lo][0].y0 - rows[lo - 1][0].y1 <= thr
-            and not rows[lo - 1][1]
-            and not prose(rows[lo - 1])
-        ):
-            lo -= 1
-        while (
-            hi < len(rows) - 1
-            and rows[hi + 1][0].y0 - rows[hi][0].y1 <= thr
-            and not rows[hi + 1][1]
-            and not prose(rows[hi + 1])
-        ):
-            hi += 1
-        reg = rows[lo][0]
-        for row in rows[lo + 1 : hi + 1]:
-            reg = _union(reg, row[0])
-        y0, y1 = max(reg.y0 - 3, tag.y0 - 150), min(reg.y1 + 3, tag.y1 + 150)
-        if lo > 0:  # do not crop into the neighbouring text line
-            y0 = max(y0, rows[lo - 1][0].y1 + 0.5)
-        if hi < len(rows) - 1:
-            y1 = min(y1, rows[hi + 1][0].y0 - 0.5)
-        return fitz.Rect(min(x0, reg.x0) - 6, y0, max(x1, reg.x1) + 6, y1)
-
-    def compute_clip(self, L):
-        """-> (clip rect on the destination page, kind of destination); cached on the link."""
-        if L.clip is None:  # links are rebuilt when the PDF reloads, so this never goes stale
-            L.clip = self._compute_clip(L)
-        return L.clip
-
-    def _compute_clip(self, L):
-        P = self.doc[L.dpage].rect
-        d = L.dest
-        cx0, cx1 = self.column(L.dpage, d.x)
-        kind = self.classify(L, cx0, cx1)
-        clip = None
-        if kind == "cite":
-            y0, y1 = self.cite_span(L.dpage, d, cx0, cx1, self.cite_label(L))
-        elif kind == "eq":
-            clip = self.eq_clip(L, cx0, cx1)
-            y0, y1 = d.y - EQ_ABOVE, d.y + EQ_BELOW
-        else:
-            y0, y1 = d.y - GENERIC_ABOVE, d.y + GENERIC_BELOW
-        if clip is None:
-            clip = fitz.Rect(cx0 - 6, y0, cx1 + 6, y1)
-        if kind == "float":
-            fr = self.float_rect(L.dpage, d)
-            if fr is not None and not fr.is_empty:
-                clip = fr
-        clip.intersect(P)
-        if clip.is_empty or clip.height < 12 or clip.width < 12:
-            clip = fitz.Rect(P.x0, max(d.y - 20, 0), P.x1, min(d.y + 150, P.y1))
-        return clip, kind
-
-    def build_preview(self, L):
+    def build_preview(self, i):
         try:
-            clip, self.preview_kind = self.compute_clip(L)
-            dpr = self.devicePixelRatioF()
-            s = max(self.zoom, PREVIEW_MIN_SCALE)
-            s = min(s, self.width() * 0.92 / clip.width, self.height() * 0.65 / clip.height)
-            s = max(s, 0.4)
-            pix = self.doc[L.dpage].get_pixmap(
-                matrix=fitz.Matrix(s * dpr, s * dpr), clip=clip, alpha=False
-            )
-            img = QImage(
-                pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888
-            ).copy()
-            qp = QPixmap.fromImage(img)
-            qp.setDevicePixelRatio(dpr)
-            self.preview = (qp, pix.width / dpr, pix.height / dpr)
+            img, w, h, self.preview_kind = self._preview_image(i)
+            self.preview = (img, w, h)
         except Exception as ex:  # never crash the viewer over a preview
             print(f"preview failed: {ex!r}", file=sys.stderr)
             self.preview = None
@@ -2210,8 +1575,7 @@ class Viewer(QWidget):
                 self.follow(self.sel)
         elif k == K.Key_Escape:
             if self.num:
-                self.num = ""
-                self.num_timer.stop()
+                self._drop_number()
             elif self.sel_active or self.search is None:
                 self.close_preview()
             else:
@@ -2234,7 +1598,7 @@ class Viewer(QWidget):
         elif t == "c":
             self.toggle_toc()
         elif t == "f":
-            self._bar.open()
+            self.bar.open()
         elif t == "`" or k == K.Key_QuoteLeft:
             self._toggle_help()
         elif t == "n":

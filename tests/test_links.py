@@ -1,6 +1,6 @@
 import pymupdf
 
-from kpdf.viewer import collect_links
+from kpdf.links import collect_links
 
 
 def test_paper_links_in_reading_order(paper_pdf):
