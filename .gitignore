@@ -1,0 +1,8 @@
+build/
+src/kpdf.egg-info/
+src/kpdf/__pycache__/
+tests/__pycache__/
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/*.tar.gz
+packaging/arch/*.pkg.tar.*

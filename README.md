@@ -61,6 +61,29 @@ Requires Python 3.12 or newer.
 | `n` / `N` | next / previous match |
 | `Esc` | leave the search |
 
+### Cursor
+
+A vim-style cursor on the text, to keep your place while reading and to copy from the page.
+While it is shown, `h` `j` `k` `l` `w` `b` move the cursor instead of scrolling; everything else
+(scrolling, zoom, search, links) still works and the cursor follows the view. With the cursor
+shown, `n` / `N` take it to the next / previous search match.
+
+| Key | Action |
+| --- | --- |
+| `v` | show the cursor (on the search match in view, else the first word on screen) |
+| `h` / `l`, `b` / `w` | previous / next word |
+| `j` / `k` | line below / above (columns are followed in reading order) |
+| `0` / `$` | start / end of the line |
+| `(` / `)` | previous / next sentence |
+| `v` / `V` | select words / whole lines from the cursor (`V` also starts one straight away) |
+| `is` | while selecting: select the sentence the cursor is in |
+| `o` | go to the other end of the selection |
+| `y` | yank the selection (or the word under the cursor) to the clipboard |
+| `Esc` | end the selection; again to hide the cursor |
+
+Yanked text is joined into running prose: words hyphenated at a line break are put back together
+and ligatures are spelled out. A line selection (`V`) keeps the line breaks.
+
 ### Presentation
 
 | Key | Action |

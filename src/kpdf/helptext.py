@@ -60,6 +60,19 @@ SECTIONS = [
         ],
     ),
     (
+        "Cursor",
+        [
+            ("v", "word cursor: h j k l move it, Esc hides it"),
+            ("w / b", "next / previous word"),
+            ("0 / $", "start / end of the line"),
+            ("( / )", "previous / next sentence"),
+            ("v / V", "select words / lines from the cursor"),
+            ("is", "select the sentence (while selecting)"),
+            ("o", "go to the other end of the selection"),
+            ("y", "yank the selection (or the word) to the clipboard"),
+        ],
+    ),
+    (
         "Presentation",
         [
             ("p", "toggle presentation mode (fullscreen, one slide at a time)"),
