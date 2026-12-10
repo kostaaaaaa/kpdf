@@ -151,11 +151,11 @@ Test PDFs are generated on the fly in `tests/conftest.py`; please do not commit 
 On Linux CI or a bare machine, Qt needs a few system libraries even when running headless:
 `libegl1 libgl1 libopengl0 libxkbcommon0 libdbus-1-3 libfontconfig1`.
 
-### Why PyMuPDF is pinned below 2
+### PyMuPDF's layout import is blocked
 
 PyMuPDF 2.x imports an ONNX-based layout analysis stack whenever `pymupdf` is imported, which adds
 roughly half a second to every launch and pulls in numpy and onnxruntime. kpdf does not use it, so
-the dependency is `pymupdf>=1.23,<2` and `viewer.py` also blocks that import if 2.x ends up installed.
+`kpdf/__init__.py` blocks that import before anything loads PyMuPDF.
 `tests/test_import_weight.py` guards against this regressing.
 
 ## License

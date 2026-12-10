@@ -1,7 +1,6 @@
 """Everything the help screen says, as plain data.
 
-One table feeds both the in-app overlay (backtick) and ``kpdf --help``, so they cannot drift apart;
-``tests/test_helptext.py`` also checks that every key the viewer handles is listed here.
+One table feeds both the in-app overlay (backtick) and ``kpdf --help``, so they cannot drift apart.
 """
 
 from typing import NamedTuple
@@ -101,11 +100,6 @@ SECTIONS = [
         ],
     ),
 ]
-
-
-def key_tokens() -> set[str]:
-    """Every individual key named in the table (for the consistency test)."""
-    return {tok for _, entries in SECTIONS for keys, _ in entries for tok in keys.split()}
 
 
 def as_text() -> str:

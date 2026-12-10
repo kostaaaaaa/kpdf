@@ -3,7 +3,18 @@
 import os
 import sys
 
+# PyMuPDF 2.x imports its ONNX layout module, unused here, on `import pymupdf`: ~0.5 s.
+sys.modules.setdefault("pymupdf.layout", None)
+
 __all__ = ["main"]
+
+USAGE = """kpdf - keyboard-driven PDF viewer
+
+Usage:  kpdf paper.pdf
+        kpdf --synctex-forward LINE:COLUMN:FILE.tex paper.pdf   (SyncTeX, see the README)
+        kpdf --version
+
+"""
 
 
 def main():
@@ -25,9 +36,9 @@ def main():
         forward = args[i + 1] if i + 1 < len(args) else ""
         del args[i : i + 2]
     if len(args) != 1 or args[0] in ("-h", "--help"):
-        from .viewer import __doc__ as usage
+        from .helptext import as_text
 
-        print(usage)
+        print(USAGE + as_text())
         sys.exit(0 if args else 1)
     path = os.path.expanduser(args[0])
     if not os.path.isfile(path):

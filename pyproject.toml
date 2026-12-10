@@ -22,14 +22,14 @@ classifiers = [
     "Topic :: Multimedia :: Graphics :: Viewers",
 ]
 dependencies = [
-    "pymupdf>=2.2,<3",          # 2.x imports an ONNX layout stack on import (~0.5 s slower startup)
+    "pymupdf>=2.2,<3",          # its ONNX layout import is blocked: see the README
     "PyQt6>=6.4",
 ]
 
 [project.urls]
-Homepage = "https://github.com/<your-username>/kpdf"
-Issues = "https://github.com/<your-username>/kpdf/issues"
-Changelog = "https://github.com/<your-username>/kpdf/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/kostaaaaaa/kpdf"
+Issues = "https://github.com/kostaaaaaa/kpdf/issues"
+Changelog = "https://github.com/kostaaaaaa/kpdf/blob/main/CHANGELOG.md"
 
 [project.scripts]
 kpdf = "kpdf:main"

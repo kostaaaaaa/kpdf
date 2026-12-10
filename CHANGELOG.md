@@ -25,5 +25,16 @@ uses [Semantic Versioning](https://semver.org/).
 - Faster startup: the window now appears before internal links are scanned (links are collected
   page by page in idle time, and finished on demand if you navigate sooner), and each link looks up
   its text by vertical position instead of scanning every word on the page.
-- `pymupdf` is pinned to `<2`, and the optional PyMuPDF 2.x layout import is blocked, which removes
-  roughly 0.5 s of import time.
+- PyMuPDF 2.x's optional layout import (ONNX, unused here) is blocked, which removes roughly
+  0.5 s of import time.
+- `/` and `?` no longer stall: the References heading is looked for in idle time instead of on
+  the first preview, each page's figures and drawings are read once, and after every press the
+  next preview (and the page it scrolls to) is prepared while you read. The window opens faster:
+  the search box is built on first use.
+- `kpdf --help` prints the same key list as the in-app help instead of a separate, older copy.
+- Link scanning and previews moved out of `viewer.py` into `links.py` and `preview.py`.
+
+### Fixed
+- A link to an unnumbered section (`\section*`, named `section*.N`) previews that section instead
+  of an equation or figure further down the page.
+- A PDF opened for the first time starts at the top of page 1 instead of a little way down it.
