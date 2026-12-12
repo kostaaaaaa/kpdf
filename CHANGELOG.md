@@ -22,6 +22,9 @@ uses [Semantic Versioning](https://semver.org/).
   trusted-publishing release workflow and Dependabot.
 
 ### Changed
+- `i` is a dark mode instead of a colour negative: lightness is inverted but hues are kept (red
+  links stay red, plot lines keep the colours their captions name), black and white become dark
+  and light grey, and photos are left as they are.
 - Requires Python 3.12 or newer.
 - Source moved to a `src/kpdf/` package layout; the `kpdf` command is unchanged.
 - Faster startup: the window now appears before internal links are scanned (links are collected

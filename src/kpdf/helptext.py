@@ -38,7 +38,7 @@ SECTIONS = [
         [
             ("w / s", "fit width / fit height"),
             ("+ / -", "zoom in / out"),
-            ("i", "invert colours"),
+            ("i", "dark mode (colours keep their hue)"),
         ],
     ),
     (

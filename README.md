@@ -42,7 +42,7 @@ Requires Python 3.12 or newer.
 | --- | --- |
 | `w` / `s` | fit width / fit height |
 | `+` / `-` | zoom in / out |
-| `i` | invert colours |
+| `i` | dark mode: light grey text on dark grey, colours keep their hue, photos stay as they are |
 
 ### Links
 

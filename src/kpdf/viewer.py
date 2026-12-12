@@ -58,6 +58,12 @@ HINT_FG = QColor(255, 255, 255)
 FLASH_MS = 1800  # status messages ("yanked 12 words")
 SYNC_MS = 2500
 
+# dark mode (i): each page's lightness is inverted with its hues kept (red stays red), then a grey
+# veil painted over it softens pure black / white to DARK_BG / DARK_FG
+DARK_BG, DARK_FG = 28, 220
+_veil = 1 - (DARK_FG - DARK_BG) / 255
+DARK_VEIL = QColor(*[round(DARK_BG / _veil)] * 3, round(255 * _veil))
+
 TOC_FRAC, TOC_MIN_W, TOC_MAX_W = 0.3, 240, 520  # contents panel width: share of the window, clamped
 TOC_BG = QColor(22, 22, 22, 245)
 TOC_SEL = QColor(140, 100, 167, 120)
@@ -121,13 +127,13 @@ class Viewer(QWidget):
         self.zoom = 1.0
         self.sx = self.sy = 0.0
         self.fit = "w"  # "w" / "s" (fit width / height), "p" (presenting) or None (zoomed)
-        self.invert = False
-        self.cache = OrderedDict()  # (page, scale) -> rendered QImage
+        self.invert = False  # dark mode (i)
+        self.cache = OrderedDict()  # (page, scale, dark) -> rendered QImage
         self.sel = -1  # selected link
         self.sel_active = False
         self.preview = None  # (QImage, logical w, logical h)
         self.preview_kind = ""
-        self._pv_cache = OrderedDict()  # (link, zoom, window size, dpr) -> (image, w, h, kind)
+        self._pv_cache = OrderedDict()  # (link, zoom, window, dpr, dark) -> (image, w, h, kind)
         self._step = 1  # direction of the last / or ?
         self.hints = None  # [(label, link index)] while link hints (F) are shown
         self.hint_typed = ""  # the start of a label typed so far
@@ -185,6 +191,7 @@ class Viewer(QWidget):
         self.max_w = max(w for w, _ in self.sizes)
         self.cache.clear()
         self._cache_bytes = 0
+        self._photos = {}  # page -> boxes of its raster images, which dark mode leaves alone
         self.previews = Previews(doc)
         self._links = []  # grows page by page, see _scan_page
         self._link_iter = iter_page_links(doc)
@@ -1182,17 +1189,47 @@ class Viewer(QWidget):
 
     # ----------------------------------------------------------- rendering
     def render(self, pno, scale, clip=None):
-        """A page (or the clip of it) as a QImage, at scale times its size in pt."""
+        """A page (or the clip of it) as a QImage, at scale times its size in pt; in dark mode
+        with its lightness inverted."""
         dpr = self.devicePixelRatioF()
         m = fitz.Matrix(scale * dpr, scale * dpr)
         pix = self.doc[pno].get_pixmap(matrix=m, clip=clip, alpha=False)
+        if self.invert:
+            self._darken(pno, pix, m)
         fmt = QImage.Format.Format_RGB888
         img = QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
         img.setDevicePixelRatio(dpr)
         return img
 
+    def photos(self, pno):
+        """Boxes of a page's raster images, read once.  A page-sized one is left out: that is a
+        scanned page, to be darkened like any other."""
+        if pno not in self._photos:
+            try:
+                boxes = [fitz.Rect(im["bbox"]) for im in self.doc[pno].get_image_info()]
+            except Exception:  # a damaged page must not take the viewer down
+                boxes = []
+            w, h = self.sizes[pno]
+            self._photos[pno] = [
+                b
+                for b in boxes
+                if finite(*b) and not b.is_empty and b.width * b.height < 0.5 * w * h
+            ]
+        return self._photos[pno]
+
+    def _darken(self, pno, pix, m):
+        """Invert pix's lightness and keep its hues, then put the photos back as they were: a photo
+        with its lightness inverted looks wrong, a plot or a diagram does not (and those are mostly
+        vector drawings anyway).  MuPDF does it in C, ~6 ms for a page at 150% (~25 ms on a HiDPI
+        screen), once: the page cache keeps the result."""
+        boxes = [ir for b in self.photos(pno) if not (ir := (b * m).irect & pix.irect).is_empty]
+        orig = fitz.Pixmap(pix, 0) if boxes else None  # 0: no alpha, as pix
+        fitz.mupdf.fz_invert_pixmap_luminance(pix.this)
+        for ir in boxes:
+            pix.copy(orig, ir)
+
     def page_image(self, i):
-        key = (i, round(self.zoom * self.devicePixelRatioF(), 4))
+        key = (i, round(self.zoom * self.devicePixelRatioF(), 4), self.invert)
         img = self.cache.get(key)
         if img is not None:
             self.cache.move_to_end(key)
@@ -1202,12 +1239,6 @@ class Viewer(QWidget):
         while len(self.cache) > 2 and self._cache_bytes > CACHE_BYTES:
             self._cache_bytes -= self.cache.popitem(last=False)[1].sizeInBytes()
         return img
-
-    def _invert_rect(self, p, r):
-        p.save()
-        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Difference)
-        p.fillRect(r, Qt.GlobalColor.white)
-        p.restore()
 
     def paintEvent(self, ev):
         p = QPainter(self)
@@ -1225,7 +1256,7 @@ class Viewer(QWidget):
                 r = QRectF(x, y, pw, ph)
                 p.drawImage(r, self.page_image(i))
                 if self.invert:
-                    self._invert_rect(p, r)
+                    p.fillRect(r, DARK_VEIL)
                 if self.search is not None:
                     self._draw_hits(p, i)
                 if self._sync is not None and self._sync[0] == i:
@@ -1255,7 +1286,7 @@ class Viewer(QWidget):
                 p.fillRect(QRectF(x - 3, y - 3, w + 6, h + 6), ACCENT)
                 p.drawImage(QPointF(x, y), img)
                 if self.invert:
-                    self._invert_rect(p, QRectF(x, y, w, h))
+                    p.fillRect(QRectF(x, y, w, h), DARK_VEIL)
 
         if self.hints is not None:
             self._draw_hints(p)
@@ -1571,7 +1602,7 @@ class Viewer(QWidget):
 
     def _preview_image(self, i):
         """(image, logical w, logical h, kind) of link i's preview at the current size (cached)."""
-        key = (i, self.zoom, self.width(), self.height(), self.devicePixelRatioF())
+        key = (i, self.zoom, self.width(), self.height(), self.devicePixelRatioF(), self.invert)
         hit = self._pv_cache.get(key)
         if hit is None:
             L = self._links[i]
@@ -1736,6 +1767,8 @@ class Viewer(QWidget):
             self.set_zoom(self.zoom / ZOOM_STEP)
         elif t == "i":
             self.invert = not self.invert
+            if self.sel_active:  # the preview shown was rendered the other way
+                self.build_preview(self.sel)
             self.update()
         elif t == "p":
             self.toggle_presentation()
