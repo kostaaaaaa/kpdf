@@ -31,7 +31,7 @@ from . import state, synctex
 from .cursor import PageText
 from .helpview import draw_help
 from .helpview import layout as help_layout
-from .links import finite, iter_page_links, named_point
+from .links import finite, hint_labels, iter_page_links, named_point
 from .preview import Previews
 from .search import PageSearch
 from .searchbar import SearchBar
@@ -53,6 +53,8 @@ HIT_CUR = QColor(255, 140, 0, 150)  # the match n / N is on
 CURSOR_FILL = QColor(140, 100, 167, 60)
 SELECTION = QColor(140, 100, 167, 85)
 SYNC = QColor(140, 100, 167, 70)  # what a SyncTeX forward search points at
+HINT_LINK = QColor(140, 100, 167, 55)  # a link that has a hint label (F)
+HINT_FG = QColor(255, 255, 255)
 FLASH_MS = 1800  # status messages ("yanked 12 words")
 SYNC_MS = 2500
 
@@ -72,10 +74,11 @@ WORD_FLAGS = fitz.TEXTFLAGS_WORDS & ~fitz.TEXT_PRESERVE_LIGATURES
 
 
 @cache
-def mono(size, italic=False):
+def mono(size, italic=False, bold=False):
     """(font, metrics) of the monospace font at a point size, made once."""
     font = QFont("monospace", size)
     font.setItalic(italic)
+    font.setBold(bold)
     return font, QFontMetrics(font)
 
 
@@ -126,6 +129,8 @@ class Viewer(QWidget):
         self.preview_kind = ""
         self._pv_cache = OrderedDict()  # (link, zoom, window size, dpr) -> (image, w, h, kind)
         self._step = 1  # direction of the last / or ?
+        self.hints = None  # [(label, link index)] while link hints (F) are shown
+        self.hint_typed = ""  # the start of a label typed so far
         self._prefetch_timer = QTimer(self)
         self._prefetch_timer.setSingleShot(True)
         self._prefetch_timer.timeout.connect(self._prefetch)
@@ -186,6 +191,7 @@ class Viewer(QWidget):
         self._scanned = 0  # pages whose links are in self._links
         QTimer.singleShot(0, self._pump_links)
         self.sel = -1
+        self.hints = None
         self.close_preview()
         self._pv_cache.clear()
         self._toc = None
@@ -1251,6 +1257,9 @@ class Viewer(QWidget):
                 if self.invert:
                     self._invert_rect(p, QRectF(x, y, w, h))
 
+        if self.hints is not None:
+            self._draw_hints(p)
+
         if self.toc_open:
             self._draw_toc(p)
 
@@ -1262,6 +1271,8 @@ class Viewer(QWidget):
             kind = f" {self.preview_kind}" if self.preview_kind else ""
             more = "+" if self._link_iter is not None else ""  # still being scanned
             txt += f" link {self.sel + 1}/{len(self._links)}{more} -> p.{link.dpage + 1}{kind} "
+        if self.hints is not None:
+            txt += f" -- HINT {self.hint_typed} -- " if self.hint_typed else " -- HINT -- "
         if self.cursor is not None:
             mode = "CURSOR" if self.anchor is None else "VISUAL"
             txt += f" -- {mode}{' LINE' if self.anchor is not None and self.linewise else ''} -- "
@@ -1410,6 +1421,10 @@ class Viewer(QWidget):
             i = self.entry_link(d)
             if i is None:
                 return
+        self.select_link(i, d)
+
+    def select_link(self, i, d=1):
+        """Select link i and show its preview: Enter follows it, / and ? carry on from it."""
         self.sel = i
         self.sel_active = True
         self.build_preview(i)
@@ -1418,6 +1433,82 @@ class Viewer(QWidget):
         self.update()
         self._step = d
         self._prefetch_timer.start(PREFETCH_MS)
+
+    # ---- link hints (F): a label on every link on screen; typing one selects that link
+    def _links_on_screen(self):
+        """Indices of the links on screen (on the slide, while presenting), in reading order."""
+        if self.presenting:
+            self._scan_through(self.slide)
+            return [i for i, L in enumerate(self._links) if L.page == self.slide]
+        first, last = self.page_at(self.sy), self.page_at(self.sy + self.height())
+        self._scan_through(last)
+        return [
+            i for i, L in enumerate(self._links) if first <= L.page <= last and self.link_visible(i)
+        ]
+
+    def show_hints(self):
+        on_screen = self._links_on_screen()
+        if not on_screen:
+            self.say("no links here")
+        elif len(on_screen) == 1:  # nothing to choose between
+            self.select_link(on_screen[0])
+        else:
+            self.close_preview()  # it would cover labels
+            self.hints = list(zip(hint_labels(len(on_screen)), on_screen, strict=True))
+            self.hint_typed = ""
+            self.update()
+
+    def _hint_key(self, k, m, t):
+        """Keys while hints are shown.  Letters type a label (one that fits no label is ignored);
+        False = not ours: the hints go and the key does what it always does."""
+        K = Qt.Key
+        if k == K.Key_Escape or t == "F":
+            self.hints = None
+        elif k == K.Key_Backspace:
+            if self.hint_typed:
+                self.hint_typed = self.hint_typed[:-1]
+            else:
+                self.hints = None
+        elif len(t) == 1 and t.isalpha() and not m & Qt.KeyboardModifier.ControlModifier:
+            typed = self.hint_typed + t
+            done = next((i for label, i in self.hints if label == typed), None)
+            if done is not None:
+                self.hints = None
+                self.select_link(done)
+            elif any(label.startswith(typed) for label, _ in self.hints):
+                self.hint_typed = typed
+        else:
+            self.hints = None
+            return False
+        self.update()
+        return True
+
+    def _draw_hints(self, p):
+        font, fm = mono(9, bold=True)
+        p.save()
+        p.setFont(font)
+        typed, pad = self.hint_typed, 3
+        h = fm.height() + 2
+        # in reading order, so where labels of a dense [2, 5, 6, 7] overlap, each one's first
+        # letter is still seen; only the letters left to type are drawn, so one press untangles them
+        for label, i in self.hints:
+            if not label.startswith(typed) or not self.link_visible(i):  # the wheel moved it off
+                continue
+            rest = label[len(typed) :]
+            r = self.link_view_rect(self._links[i])
+            p.fillRect(r, HINT_LINK)
+            w = fm.horizontalAdvance(rest) + 2 * pad
+            # on the start of its own link: above it, a label would sit on the line before and
+            # read as that line's link
+            x = min(max(r.left() - 1, 2.0), self.width() - w - 2)
+            y = min(max(r.center().y() - h / 2, 2.0), self.height() - h - 2)
+            box = QRectF(x, y, w, h)
+            p.fillRect(box, ACCENT)
+            p.setPen(QPen(BG, 1))
+            p.drawRect(box)
+            p.setPen(HINT_FG)
+            p.drawText(QPointF(x + pad, y + 1 + fm.ascent()), rest)
+        p.restore()
 
     def _neighbour(self, d, wrap=True):
         """The link after (d > 0) or before the selected one, wrapping around the document."""
@@ -1540,6 +1631,9 @@ class Viewer(QWidget):
         if self.toc_open and self._toc_key(k, m, t):
             return
 
+        if self.hints is not None and self._hint_key(k, m, t):
+            return
+
         if ctrl and k == K.Key_Backslash:
             if not self.presenting:  # the PDF hotbar is not available while presenting
                 self.tree_sitter.toggle()
@@ -1595,6 +1689,8 @@ class Viewer(QWidget):
             self.cycle(-1)
         elif t == "/" or k == K.Key_Slash:
             self.cycle(-1 if shift else 1)
+        elif t == "F":
+            self.show_hints()
         elif t == "c":
             self.toggle_toc()
         elif t == "f":

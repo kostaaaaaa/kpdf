@@ -50,8 +50,15 @@ Requires Python 3.12 or newer.
 | --- | --- |
 | `/` `?` | cycle forward / backward through links, with a preview |
 | `Tab` / `Shift-Tab` | same as `/` and `?` |
+| `F` | label every link on screen; type a label to preview that link |
 | `Enter` | follow the selected link |
 | `Esc` | close the preview |
+
+`F` reaches the link you are looking at in a key or two instead of cycling to it. Labels are made
+of home-row letters; once a label is typed its link is selected just as `/` would select it, so
+`Enter` follows it and `/` `?` carry on from there. A letter that fits no label is ignored and
+`Backspace` takes one back; `Esc` or `F` removes the labels, and any other key removes them and does
+what it always does. With a single link on screen, `F` selects it straight away.
 
 ### Search
 
