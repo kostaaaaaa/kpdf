@@ -7,6 +7,8 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Link hints (`F`): every link on screen gets a short home-row label, and typing one previews that
+  link as `/` would, so `Enter` follows it and `/` `?` carry on from it.
 - Word cursor (`v`): a vim-style cursor on the text with word, line and sentence motions
   (`h j k l w b 0 $ ( )`), visual selection of words or lines (`v` / `V`, `is` for a sentence,
   `o`), and `y` to yank to the clipboard. Reading order follows the columns of two-column papers.

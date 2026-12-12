@@ -71,3 +71,31 @@ def test_page_jumps(viewer):
     assert viewer.current_page() == 1
     QTest.keyClick(viewer, "K")
     assert viewer.current_page() == 0
+
+
+def test_hints_label_the_links_on_screen(viewer):
+    QTest.keyClick(viewer, "F")
+    on_screen = [i for i, L in enumerate(viewer.links) if viewer.link_visible(i)]
+    assert len(on_screen) > 1  # page 1 has three links
+    assert sorted(i for _, i in viewer.hints) == on_screen
+    label, target = viewer.hints[-1]
+    for c in label:
+        QTest.keyClick(viewer, c)
+    assert viewer.hints is None
+    assert viewer.sel == target and viewer.sel_active  # selected as / would: Enter follows it
+    QTest.keyClick(viewer, Qt.Key.Key_Return)
+    assert viewer.current_page() == viewer.links[target].dpage
+
+
+def test_hints_ignore_stray_letters_and_cancel(viewer):
+    QTest.keyClick(viewer, "F")
+    stray = next(c for c in "zxqyv" if not any(lb.startswith(c) for lb, _ in viewer.hints))
+    QTest.keyClick(viewer, stray)
+    assert viewer.hints is not None and viewer.hint_typed == ""
+    QTest.keyClick(viewer, Qt.Key.Key_Escape)
+    assert viewer.hints is None and not viewer.sel_active
+    QTest.keyClick(viewer, "F")
+    QTest.keyClick(viewer, "J")  # a letter: ignored, the hints stay
+    assert viewer.hints is not None
+    QTest.keyClick(viewer, "/")  # not a letter: the hints go and / cycles as usual
+    assert viewer.hints is None and viewer.sel_active

@@ -115,3 +115,18 @@ def iter_page_links(doc):
 
 def collect_links(doc):
     return [lk for page_links in iter_page_links(doc) for lk in page_links]
+
+
+HINT_KEYS = "sadfjklewcmpgh"  # the letters link hints (F) are made of: home row first, as in Vimium
+
+
+def hint_labels(n, keys=HINT_KEYS):
+    """n distinct labels, short, none of them the start of another: a label is complete the moment
+    its last letter is typed.  Single letters until they run out; then a letter is given up to
+    start two-letter labels, and so on (Vimium's scheme)."""
+    labels, used = [""], 0
+    while len(labels) - used < n or len(labels) == 1:
+        prefix = labels[used]
+        used += 1
+        labels.extend(prefix + c for c in keys)
+    return labels[used : used + n]
