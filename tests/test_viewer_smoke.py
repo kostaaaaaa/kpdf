@@ -1,5 +1,6 @@
 """Drive the real widget offscreen with real key events."""
 
+import pymupdf
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
@@ -99,3 +100,35 @@ def test_hints_ignore_stray_letters_and_cancel(viewer):
     assert viewer.hints is not None
     QTest.keyClick(viewer, "/")  # not a letter: the hints go and / cycles as usual
     assert viewer.hints is None and viewer.sel_active
+
+
+def _rgb(img, x, y):
+    """The colour at (x, y) in pt from the image's corner, on a HiDPI screen too."""
+    d = img.devicePixelRatio()
+    return img.pixelColor(round(x * d), round(y * d)).getRgb()[:3]
+
+
+def test_dark_mode_keeps_hues_and_photos(qapp, color_pdf):
+    v = Viewer(color_pdf)
+    light = v.render(0, 1.0)
+    v.invert = True
+    dark = v.render(0, 1.0)
+    assert _rgb(light, 20, 20) == (255, 255, 255) and max(_rgb(dark, 20, 20)) < 10  # paper
+    r, g, b = _rgb(dark, 100, 75)  # the red box stays red (a plain negative turns it cyan)
+    assert r > g + 60 and r > b + 60 and r > _rgb(light, 100, 75)[0]
+    assert _rgb(dark, 250, 75) == _rgb(light, 250, 75)  # the photo is left as it was
+    clip = pymupdf.Rect(150, 40, 320, 110)  # a preview's clip, cutting through the photo
+    assert _rgb(v.render(0, 1.0, clip), 100, 35) == _rgb(light, 250, 75)
+    assert sum(_rgb(v.render(1, 1.0), 300, 400)) < 100  # a scanned page is darkened like text
+    v.close()
+
+
+def test_i_toggles_dark_mode_and_redoes_the_preview(viewer):
+    QTest.keyClick(viewer, "/")
+    assert wait_until(lambda: viewer.preview is not None)
+    shown = viewer.preview[0]
+    QTest.keyClick(viewer, "i")
+    assert viewer.invert and viewer.preview[0] is not shown
+    assert not viewer.grab().isNull()  # paints the darkened pages and preview
+    QTest.keyClick(viewer, "i")
+    assert not viewer.invert

@@ -98,6 +98,23 @@ def dense_pdf(tmp_path_factory) -> str:
 
 
 @pytest.fixture(scope="session")
+def color_pdf(tmp_path_factory) -> str:
+    """Page 1: a red box and a small photo (a raster image) on white.  Page 2: a scanned page,
+    one page-sized light grey image."""
+    doc = pymupdf.open()
+    for _ in range(2):
+        doc.new_page()
+    doc[0].draw_rect(pymupdf.Rect(50, 50, 150, 100), color=None, fill=(0.8, 0.1, 0.1))
+    photo = pymupdf.Pixmap(pymupdf.csRGB, 20, 10, bytes((40, 120, 200)) * 200, False)
+    doc[0].insert_image(pymupdf.Rect(200, 50, 300, 100), pixmap=photo)
+    scan = pymupdf.Pixmap(pymupdf.csRGB, 20, 20, bytes((230, 230, 230)) * 400, False)
+    doc[1].insert_image(doc[1].rect, pixmap=scan, keep_proportion=False)
+    path = tmp_path_factory.mktemp("pdf") / "color.pdf"
+    doc.save(path)
+    return str(path)
+
+
+@pytest.fixture(scope="session")
 def qapp():
     from PyQt6.QtWidgets import QApplication
 
