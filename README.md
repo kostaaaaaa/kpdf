@@ -21,10 +21,14 @@ kpdf paper.pdf
 On Arch Linux: `sudo pacman -S uv` (or `python-pipx`), then make sure `~/.local/bin` is on your `PATH`
 (fish: `fish_add_path ~/.local/bin`).
 
-Or build it as an Arch package, which adds a desktop entry and icon (docks and "Open with" show
-kpdf): from a clone, `cd packaging/arch && makepkg -si`. A `uv` / `pipx` install has no desktop
-entry; for the same effect copy `packaging/kpdf.desktop` to `~/.local/share/applications/` and
-`packaging/kpdf.svg` to `~/.local/share/icons/hicolor/scalable/apps/`.
+A `uv` / `pipx` install has no desktop entry; for kpdf's icon in docks and "Open with", copy
+`packaging/kpdf.desktop` to `~/.local/share/applications/` and `packaging/kpdf.svg` to
+`~/.local/share/icons/hicolor/scalable/apps/`.
+
+An Arch package is optional: from a clone, `cd packaging/arch && makepkg -si` (desktop entry and
+icon included). It uses Arch's PyMuPDF, whose `python-mupdf` ships without compiled bytecode, so
+each start takes about a second longer until you compile it once (again after it upgrades):
+`sudo python -m compileall -q /usr/lib/python3*/site-packages/mupdf`.
 
 Requires Python 3.12 or newer.
 

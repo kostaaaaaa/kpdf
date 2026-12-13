@@ -1,10 +1,11 @@
 # Maintainer: @kostaaaaaa
 #
-# Releasing: tag vX.Y.Z, set pkgver=X.Y.Z and pkgrel=1, run `updpkgsums`, try it with `makepkg -si`.
+# Releasing: tag vX.Y.Z, set pkgver=X.Y.Z and pkgrel=1, run `updpkgsums`
+# (pacman-contrib; or paste in what `makepkg -g` prints), try it with `makepkg -si`.
 
 pkgname=kpdf
-pkgver=1.5.0
-pkgrel=1
+pkgver=2.5.0
+pkgrel=2
 pkgdesc="Keyboard-driven PDF viewer with citation / equation / figure link previews"
 arch=('any')
 url="https://github.com/kostaaaaaa/kpdf"
@@ -23,8 +24,9 @@ makedepends=(
 )
 optdepends=('texlive-bin: SyncTeX forward and inverse search (the synctex command)')
 checkdepends=('python-pytest')
+install=kpdf.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')  # run `updpkgsums` to fill this in
+sha256sums=('6ed4ac0dcfa0e22279e9757bca1f3bcf05f5354e9a297045d3139245e0ab7981')
 
 build() {
   cd "$pkgname-$pkgver"
