@@ -29,6 +29,24 @@ def test_links_are_collected_lazily(qapp, paper_pdf):
     v.close()
 
 
+def test_idle_scanning_waits_for_the_first_paint(qapp, paper_pdf):
+    v = Viewer(paper_pdf)
+    QTest.qWait(30)  # never shown, so never painted: the window comes first, idle work after it
+    assert v._scanned == 0
+    v.show()
+    assert wait_until(lambda: v._link_iter is None)  # then idle time scans every page
+    v.close()
+
+
+def test_hotbar_is_made_on_first_use(viewer):
+    assert viewer._hotbar is None  # opening a PDF does not list its folder
+    QTest.keyClick(viewer, Qt.Key.Key_Backslash, Qt.KeyboardModifier.ControlModifier)
+    bar = viewer._hotbar
+    assert bar is not None and bar.isVisible() and bar.files
+    QTest.keyClick(bar, Qt.Key.Key_Escape)
+    assert not bar.isVisible()
+
+
 def test_window_title_names_app_and_file(viewer, paper_pdf, web_pdf):
     assert viewer.windowTitle() == f"kpdf - {os.path.basename(paper_pdf)}"
     viewer.open_pdf(web_pdf)  # the hotbar swaps the PDF in the same window

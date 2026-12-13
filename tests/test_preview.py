@@ -5,8 +5,9 @@ import pytest
 from PyQt6.QtTest import QTest
 
 from kpdf.links import collect_links
+from kpdf.linkview import PREFETCH_MS
 from kpdf.preview import Previews, name_kind
-from kpdf.viewer import PREFETCH_MS, Viewer
+from kpdf.viewer import Viewer
 
 
 @pytest.fixture

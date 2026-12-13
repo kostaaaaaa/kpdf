@@ -30,10 +30,19 @@ uses [Semantic Versioning](https://semver.org/).
   vimtex's inverse search by default).
 - `kpdf --version`.
 - Test suite (link extraction, CLI, import-weight guards, offscreen key-driven smoke tests).
-- GitHub Actions CI (lint, format check, tests on Python 3.12 and 3.13, build, dependency audit),
-  trusted-publishing release workflow and Dependabot.
+- GitHub Actions CI (lint, format check, tests on Python 3.12 to 3.14, build, weekly dependency
+  audit), a release workflow that attaches the build to a GitHub release for every `v*` tag, and
+  Dependabot.
 
 ### Changed
+- The window's first frame is drawn before any idle work starts (link scanning, the help layout),
+  and the PDF hotbar is built on the first `Ctrl-\`, so a folder full of PDFs no longer slows
+  opening one.
+- The Arch PKGBUILD builds the newest release tag, so it needs no edit from one release to the
+  next.
+- The window's code is split by feature (`linkview.py`, `searchview.py`, `cursorview.py`,
+  `tocview.py`, `presentview.py`, `syncview.py`, `livereload.py`), with shared colours in
+  `style.py`; the PDF hotbar's module is `hotbar.py`.
 - `i` is a dark mode instead of a colour negative: lightness is inverted but hues are kept (red
   links stay red, plot lines keep the colours their captions name), black and white become dark
   and light grey, and photos are left as they are.
@@ -50,6 +59,9 @@ uses [Semantic Versioning](https://semver.org/).
   the search box is built on first use.
 - `kpdf --help` prints the same key list as the in-app help instead of a separate, older copy.
 - Link scanning and previews moved out of `viewer.py` into `links.py` and `preview.py`.
+
+### Removed
+- `pre-commit` from the development tools: CI runs the same checks.
 
 ### Fixed
 - A link to an unnumbered section (`\section*`, named `section*.N`) previews that section instead
