@@ -7,8 +7,8 @@ from PyQt6.QtCore import QPointF, QRectF
 from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 
 from . import helptext
+from .style import ACCENT
 
-ACCENT = QColor(140, 100, 167)
 COLORS = {
     "logo": ACCENT,
     "title": ACCENT,

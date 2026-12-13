@@ -1,21 +1,23 @@
-"""Bottom hotbar for keyboard navigation between PDFs in the current directory."""
+"""The PDF hotbar (Ctrl-\\): the PDFs in the open PDF's folder, to switch to from the keyboard."""
 
 import os
 from pathlib import Path
 
 from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen
+from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import QWidget
 
+from .style import ACCENT, mono
 
-class PdfTreeSitter(QWidget):
-    """A bottom-docked PDF picker controlled entirely from the keyboard."""
+
+class Hotbar(QWidget):
+    """A bottom-docked PDF picker controlled entirely from the keyboard.  The viewer makes it on
+    the first Ctrl-\\, and it reads the folder each time it is shown."""
 
     PANEL_HEIGHT = 118
     TILE_WIDTH = 220
     TILE_GAP = 8
 
-    ACCENT = QColor(140, 100, 167)
     LIGHT = QColor(240, 240, 240)
     BACKGROUND = QColor(34, 32, 38, 248)
     TILE_BACKGROUND = QColor(48, 44, 53)
@@ -31,8 +33,6 @@ class PdfTreeSitter(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.hide()
-        self.refresh()
-        self.resize_to_parent()
 
     def resize_to_parent(self):
         parent = self.parentWidget()
@@ -102,17 +102,14 @@ class PdfTreeSitter(QWidget):
     def keyPressEvent(self, event):
         key = event.key()
         mods = event.modifiers()
-        if mods & Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_Backslash:
+        text = event.text()
+        if key == Qt.Key.Key_Escape or (
+            mods & Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_Backslash
+        ):
             self.toggle()
-        elif key in (Qt.Key.Key_Escape,):
-            self.toggle()
-        elif key in (Qt.Key.Key_Left, Qt.Key.Key_H) or event.text() == "h":
+        elif text in ("h", "k") or key in (Qt.Key.Key_Left, Qt.Key.Key_Up):
             self.move_selection(-1)
-        elif key in (Qt.Key.Key_Right, Qt.Key.Key_L) or event.text() == "l":
-            self.move_selection(1)
-        elif event.text() == "k" or key == Qt.Key.Key_Up:
-            self.move_selection(-1)
-        elif event.text() == "j" or key == Qt.Key.Key_Down:
+        elif text in ("l", "j") or key in (Qt.Key.Key_Right, Qt.Key.Key_Down):
             self.move_selection(1)
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.open_selected()
@@ -122,7 +119,7 @@ class PdfTreeSitter(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), self.BACKGROUND)
-        painter.setFont(QFont("monospace", 9))
+        painter.setFont(mono(9)[0])
         painter.setPen(self.LIGHT)
         painter.drawText(
             12, 18, "PDFs in this directory  ·  h/j/k/l navigate  ·  Enter open  ·  Esc close"
@@ -140,9 +137,7 @@ class PdfTreeSitter(QWidget):
         for index in range(self.offset, end):
             rect = QRectF(x, y, self.TILE_WIDTH, tile_h)
             selected = index == self.selected
-            painter.setPen(
-                QPen(self.ACCENT if selected else self.TILE_BORDER, 2 if selected else 1)
-            )
+            painter.setPen(QPen(ACCENT if selected else self.TILE_BORDER, 2 if selected else 1))
             painter.setBrush(self.SELECTED_BACKGROUND if selected else self.TILE_BACKGROUND)
             painter.drawRoundedRect(rect, 5, 5)
             name = os.path.basename(self.files[index])

@@ -25,8 +25,8 @@ A `uv` / `pipx` install has no desktop entry; for kpdf's icon in docks and "Open
 `packaging/kpdf.desktop` to `~/.local/share/applications/` and `packaging/kpdf.svg` to
 `~/.local/share/icons/hicolor/scalable/apps/`.
 
-An Arch package is optional: from a clone, `cd packaging/arch && makepkg -si` (desktop entry and
-icon included). It uses Arch's PyMuPDF, whose `python-mupdf` ships without compiled bytecode, so
+An Arch package is optional: from a clone, `cd packaging/arch && makepkg -si` builds the newest
+release (desktop entry and icon included); run it again to update. It uses Arch's PyMuPDF, whose `python-mupdf` ships without compiled bytecode, so
 each start takes about a second longer until you compile it once (again after it upgrades):
 `sudo python -m compileall -q /usr/lib/python3*/site-packages/mupdf`.
 
@@ -177,7 +177,6 @@ uv run kpdf some.pdf       # run from the working tree
 uv run pytest              # tests run headless (QT_QPA_PLATFORM=offscreen is set for you)
 uv run ruff check .        # lint
 uv run ruff format .       # format
-uv run pre-commit install  # run ruff and basic checks on every commit
 ```
 
 Test PDFs are generated on the fly in `tests/conftest.py`; please do not commit papers.
@@ -191,6 +190,28 @@ PyMuPDF 2.x imports an ONNX-based layout analysis stack whenever `pymupdf` is im
 roughly half a second to every launch and pulls in numpy and onnxruntime. kpdf does not use it, so
 `kpdf/__init__.py` blocks that import before anything loads PyMuPDF.
 `tests/test_import_weight.py` guards against this regressing.
+
+### Layout
+
+Modules without Qt hold the logic and are tested on their own: `links.py` and `preview.py` (links
+and what their previews show), `cursor.py` (words in reading order), `search.py`, `synctex.py`,
+`state.py` (what is remembered) and `helptext.py`. The window is `viewer.py`, which keeps the
+keymap and the painting; each feature's part of it is a module of its own (`linkview.py`,
+`searchview.py`, `cursorview.py`, `tocview.py`, `presentview.py`, `syncview.py`, `livereload.py`),
+and `style.py` has the colours they share.
+
+### Releasing
+
+The version comes from the git tag alone (setuptools-scm), so a release is:
+
+```sh
+git tag vX.Y.Z && git push origin vX.Y.Z
+```
+
+The release workflow builds the package and attaches it to a GitHub release with generated notes,
+and `makepkg -si` in `packaging/arch` picks the new tag up by itself. Dependabot proposes
+dependency and GitHub Actions updates weekly; CI runs the tests on Python 3.12 to 3.14 and a
+dependency audit every week, so a new advisory shows up without any code change.
 
 ## License
 
