@@ -1,4 +1,5 @@
-"""A PDF's internal links (citations, figures, equations, sections), in reading order."""
+"""A PDF's links in reading order: internal ones (citations, figures, equations, sections) and
+web links (DOIs, arXiv, URLs)."""
 
 import bisect
 import math
@@ -7,16 +8,30 @@ import pymupdf as fitz
 
 
 class Link:
-    __slots__ = ("page", "rect", "dpage", "dest", "text", "name", "clip")
+    __slots__ = ("page", "rect", "dpage", "dest", "text", "name", "uri", "order", "clip")
 
-    def __init__(self, page, rect, dpage, dest, text, name=""):
+    def __init__(self, page, rect, dpage, dest, text, name="", uri=""):
         self.page = page  # page the link is on
         self.rect = rect  # its area there (pt, top-left origin)
-        self.dpage = dpage  # destination page
+        self.dpage = dpage  # destination page (-1 for a web link)
         self.dest = dest  # destination point on dpage, top-left origin
         self.text = text  # the words under the link: "[12]", "Fig. 3", ...
         self.name = name  # named destination, e.g. "cite.gottesman97" (may be empty)
+        self.uri = uri  # a web link's address, see web_address; empty for an internal link
+        self.order = 0  # its place among the links of its page, in reading order
         self.clip = None  # (rect, kind) of its preview, filled in by Previews.clip
+
+
+WEB_SCHEMES = ("http://", "https://", "mailto:")
+
+
+def web_address(uri):
+    """What a link out of the PDF points at, if it is a web page or an e-mail address, else "".
+    file:, javascript: and the like are never opened.  A bare "www." address gets https://."""
+    u = (uri or "").strip()
+    if u[:4].lower() == "www.":
+        u = "https://" + u
+    return u if u.lower().startswith(WEB_SCHEMES) else ""
 
 
 def finite(*vals):
@@ -54,8 +69,8 @@ def named_point(tm, info):
 
 
 def iter_page_links(doc):
-    """The internal links of each page in turn, in reading order (content-stream order of the
-    words under them, which is reading order for LaTeX)."""
+    """The links of each page in turn, internal and web ones together, in reading order
+    (content-stream order of the words under them, which is reading order for LaTeX)."""
     names = None
     tms = {}
 
@@ -76,7 +91,7 @@ def iter_page_links(doc):
         ys = [a[0] for a in byy]
         found = []
         for lk in raw:
-            dpage, pt, nm = -1, None, ""
+            dpage, pt, nm, uri = -1, None, "", ""
             kind = lk.get("kind")
             if kind == fitz.LINK_GOTO:
                 dpage, to = lk.get("page", -1), lk.get("to")
@@ -99,7 +114,11 @@ def iter_page_links(doc):
                     dpage = lk["page"]  # resolved by PyMuPDF itself, still in raw PDF space
                     if 0 <= dpage < doc.page_count:
                         pt = named_point(tm_of(dpage), {"to": tuple(lk["to"])})
-            if dpage is None or dpage < 0 or dpage >= doc.page_count:
+            elif kind in (fitz.LINK_URI, fitz.LINK_LAUNCH):
+                # MuPDF calls a /URI with no scheme ("www.x.org") a file to launch; web_address
+                # keeps it and turns every other launch away
+                uri = web_address(lk.get("uri") or lk.get("file"))
+            if not uri and (dpage is None or not 0 <= dpage < doc.page_count):
                 continue
             r = fitz.Rect(lk["from"])
             if r.width < 1 or r.height < 1:
@@ -108,8 +127,10 @@ def iter_page_links(doc):
             idx = sorted(i for _, i, cx in byy[lo:hi] if r.x0 <= cx <= r.x1)
             key = idx[0] if idx else 10**6 + int(r.y0 * 10)
             text = " ".join(words[i][4] for i in idx)
-            found.append((key, r.x0, Link(pno, r, dpage, pt or fitz.Point(0, 0), text, nm)))
+            found.append((key, r.x0, Link(pno, r, dpage, pt or fitz.Point(0, 0), text, nm, uri)))
         found.sort(key=lambda a: (a[0], a[1]))
+        for n, a in enumerate(found):
+            a[2].order = n
         yield [a[2] for a in found]
 
 

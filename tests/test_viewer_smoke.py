@@ -3,6 +3,7 @@
 import pymupdf
 import pytest
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtTest import QTest
 
 from kpdf.viewer import Viewer
@@ -78,8 +79,8 @@ def test_hints_label_the_links_on_screen(viewer):
     QTest.keyClick(viewer, "F")
     on_screen = [i for i, L in enumerate(viewer.links) if viewer.link_visible(i)]
     assert len(on_screen) > 1  # page 1 has three links
-    assert sorted(i for _, i in viewer.hints) == on_screen
-    label, target = viewer.hints[-1]
+    assert sorted(i for _, _, i in viewer.hints) == on_screen
+    label, _, target = viewer.hints[-1]
     for c in label:
         QTest.keyClick(viewer, c)
     assert viewer.hints is None
@@ -90,7 +91,7 @@ def test_hints_label_the_links_on_screen(viewer):
 
 def test_hints_ignore_stray_letters_and_cancel(viewer):
     QTest.keyClick(viewer, "F")
-    stray = next(c for c in "zxqyv" if not any(lb.startswith(c) for lb, _ in viewer.hints))
+    stray = next(c for c in "zxqyv" if not any(lb.startswith(c) for lb, _, _ in viewer.hints))
     QTest.keyClick(viewer, stray)
     assert viewer.hints is not None and viewer.hint_typed == ""
     QTest.keyClick(viewer, Qt.Key.Key_Escape)
@@ -100,6 +101,69 @@ def test_hints_ignore_stray_letters_and_cancel(viewer):
     assert viewer.hints is not None
     QTest.keyClick(viewer, "/")  # not a letter: the hints go and / cycles as usual
     assert viewer.hints is None and viewer.sel_active
+
+
+@pytest.fixture
+def web_viewer(qapp, web_pdf):
+    v = Viewer(web_pdf)
+    v.show()
+    qapp.processEvents()
+    yield v
+    v.close()
+
+
+def _type_hint(v, uri):
+    """F, then the label of the web link to uri."""
+    QTest.keyClick(v, "F")
+    label = next(lb for lb, L, i in v.hints if i is None and L.uri == uri)
+    for c in label:
+        QTest.keyClick(v, c)
+
+
+def test_hints_label_web_links_and_enter_opens_them(web_viewer, monkeypatch):
+    v = web_viewer
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda u: opened.append(u.toString()) or True)
+    QTest.keyClick(v, "F")
+    assert [(L.text, i) for _, L, i in v.hints] == [  # reading order, both kinds
+        ("[1]", 0),
+        ("https://example.org/qec", None),
+        ("author@example.org", None),
+        ("[2].", 1),
+    ]
+    QTest.keyClick(v, Qt.Key.Key_Escape)
+    _type_hint(v, "https://example.org/qec")
+    assert v.web_sel.uri == "https://example.org/qec" and not v.sel_active and v.preview is None
+    assert not v.grab().isNull()  # paints the highlight and the address on the status line
+    QTest.keyClick(v, Qt.Key.Key_Return)
+    assert opened == ["https://example.org/qec"]
+    assert v.web_sel is None and v.history == []  # opening it does not move the view
+    assert v.flash.startswith("opening")
+
+
+def test_slash_leaves_web_links_out_and_carries_on_from_one(web_viewer):
+    v = web_viewer
+    assert len(v.links) == 2  # [1] and [2]; the web links are not cycled through
+    QTest.keyClick(v, "/")
+    QTest.keyClick(v, "/")
+    QTest.keyClick(v, "/")
+    assert v.sel == 0
+    _type_hint(v, "mailto:author@example.org")
+    QTest.keyClick(v, "/")  # the next link after it: [2]
+    assert v.sel == 1 and v.sel_active and v.web_sel is None
+    _type_hint(v, "https://example.org/qec")
+    QTest.keyClick(v, "?")  # the one before it: [1]
+    assert v.sel == 0
+
+
+def test_esc_drops_a_web_link_and_a_lone_one_is_picked_at_once(web_viewer):
+    v = web_viewer
+    _type_hint(v, "https://example.org/qec")
+    QTest.keyClick(v, Qt.Key.Key_Escape)
+    assert v.web_sel is None
+    QTest.keyClick(v, "B")  # page 2 shows only www.example.org/data
+    QTest.keyClick(v, "F")
+    assert v.hints is None and v.web_sel.uri == "https://www.example.org/data"
 
 
 def _rgb(img, x, y):

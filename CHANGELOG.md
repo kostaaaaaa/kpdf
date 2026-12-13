@@ -7,6 +7,9 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Web links: `F` labels DOI, arXiv, URL and e-mail links too. Typing one's label shows its address
+  on the status line and `Enter` opens it in the browser; `/` and `?` still only cycle through the
+  links inside the PDF. Only `http`, `https` and `mailto` links are opened, never files or programs.
 - Link hints (`F`): every link on screen gets a short home-row label, and typing one previews that
   link as `/` would, so `Enter` follows it and `/` `?` carry on from it.
 - Word cursor (`v`): a vim-style cursor on the text with word, line and sentence motions

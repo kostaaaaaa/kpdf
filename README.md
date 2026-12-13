@@ -35,6 +35,7 @@ Requires Python 3.12 or newer.
 | `Ctrl-d` / `Ctrl-u` | half screen down / up |
 | `Space` / `PageDown` / `PageUp` | screen down / up |
 | `Backspace` / `Ctrl-o` | go back (after a link, search or jump) |
+| `c` | table of contents: `j` `k` move, a number picks an entry, `Enter` jumps, `Esc` closes |
 
 ### View
 
@@ -51,7 +52,7 @@ Requires Python 3.12 or newer.
 | `/` `?` | cycle forward / backward through links, with a preview |
 | `Tab` / `Shift-Tab` | same as `/` and `?` |
 | `F` | label every link on screen; type a label to preview that link |
-| `Enter` | follow the selected link |
+| `Enter` | follow the selected link, or open a web link |
 | `Esc` | close the preview |
 
 `F` reaches the link you are looking at in a key or two instead of cycling to it. Labels are made
@@ -59,6 +60,12 @@ of home-row letters; once a label is typed its link is selected just as `/` woul
 `Enter` follows it and `/` `?` carry on from there. A letter that fits no label is ignored and
 `Backspace` takes one back; `Esc` or `F` removes the labels, and any other key removes them and does
 what it always does. With a single link on screen, `F` selects it straight away.
+
+Web links (DOIs, arXiv, URLs, e-mail addresses) get labels too, but `/` and `?` leave them out.
+Typing a web link's label highlights it and shows its address on the status line; `Enter` opens it
+in your browser (an e-mail address in your mail program), and `/` `?` carry on from it to the
+links inside the PDF. Only `http`, `https` and `mailto` links are opened: links to files or
+programs on your computer are never offered.
 
 ### Search
 

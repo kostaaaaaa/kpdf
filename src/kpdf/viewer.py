@@ -15,10 +15,12 @@ from PyQt6.QtCore import (
     QSocketNotifier,
     Qt,
     QTimer,
+    QUrl,
 )
 from PyQt6.QtGui import (
     QClipboard,
     QColor,
+    QDesktopServices,
     QFont,
     QFontMetrics,
     QImage,
@@ -88,6 +90,11 @@ def mono(size, italic=False, bold=False):
     return font, QFontMetrics(font)
 
 
+def elide(s, n=72):
+    """s cut down to n characters by taking out its middle, for the status line."""
+    return s if len(s) <= n else s[: n * 2 // 3] + "..." + s[-(n - 3 - n * 2 // 3) :]
+
+
 def file_sig(path):
     """(mtime_ns, size), or None while the file is missing (latexmk replaces it)."""
     try:
@@ -131,11 +138,12 @@ class Viewer(QWidget):
         self.cache = OrderedDict()  # (page, scale, dark) -> rendered QImage
         self.sel = -1  # selected link
         self.sel_active = False
+        self.web_sel = None  # the web link picked with F: Enter opens it in the browser
         self.preview = None  # (QImage, logical w, logical h)
         self.preview_kind = ""
         self._pv_cache = OrderedDict()  # (link, zoom, window, dpr, dark) -> (image, w, h, kind)
         self._step = 1  # direction of the last / or ?
-        self.hints = None  # [(label, link index)] while link hints (F) are shown
+        self.hints = None  # [(label, Link, index | None for a web link)] while F shows them
         self.hint_typed = ""  # the start of a label typed so far
         self._prefetch_timer = QTimer(self)
         self._prefetch_timer.setSingleShot(True)
@@ -194,6 +202,7 @@ class Viewer(QWidget):
         self._photos = {}  # page -> boxes of its raster images, which dark mode leaves alone
         self.previews = Previews(doc)
         self._links = []  # grows page by page, see _scan_page
+        self._web = []  # the web links: F labels them, / and ? leave them out
         self._link_iter = iter_page_links(doc)
         self._scanned = 0  # pages whose links are in self._links
         QTimer.singleShot(0, self._pump_links)
@@ -936,7 +945,7 @@ class Viewer(QWidget):
             self._pending = t
         elif t == "y":
             self.yank()
-        elif k == K.Key_Escape and not (self.sel_active or self.num):
+        elif k == K.Key_Escape and not (self.sel_active or self.web_sel or self.num):
             if self.anchor is not None:
                 self.anchor = None  # first Esc ends the selection, the next hides the cursor
             else:
@@ -1052,10 +1061,12 @@ class Viewer(QWidget):
         if self._link_iter is None:
             return False
         try:
-            self._links.extend(next(self._link_iter))
+            found = next(self._link_iter)
         except StopIteration:
             self._link_iter = None
             return False
+        self._links.extend(L for L in found if not L.uri)
+        self._web.extend(L for L in found if L.uri)
         self._scanned += 1
         return True
 
@@ -1266,13 +1277,14 @@ class Viewer(QWidget):
             i += 1
 
         link = self._links[self.sel] if 0 <= self.sel < len(self._links) else None
-        if self.sel_active and link is not None:
-            r = self.link_view_rect(link)
+        chosen = link if self.sel_active else self.web_sel
+        if chosen is not None:
+            r = self.link_view_rect(chosen)
             p.fillRect(r, LINK_FILL)
             p.setPen(QPen(ACCENT, 1.5))
             p.drawRect(r)
 
-            if self.preview is not None and self.link_visible(self.sel):
+            if self.sel_active and self.preview is not None and self.link_visible(self.sel):
                 img, w, h = self.preview
                 x = min(max(r.left() - 16, 8), max(8, vw - w - 8))
                 below, above = vh - r.bottom() - 12, r.top() - 12
@@ -1302,6 +1314,8 @@ class Viewer(QWidget):
             kind = f" {self.preview_kind}" if self.preview_kind else ""
             more = "+" if self._link_iter is not None else ""  # still being scanned
             txt += f" link {self.sel + 1}/{len(self._links)}{more} -> p.{link.dpage + 1}{kind} "
+        elif self.web_sel is not None:
+            txt += f" link -> {elide(self.web_sel.uri)} "
         if self.hints is not None:
             txt += f" -- HINT {self.hint_typed} -- " if self.hint_typed else " -- HINT -- "
         if self.cursor is not None:
@@ -1353,6 +1367,7 @@ class Viewer(QWidget):
 
     def close_preview(self):
         self.sel_active = False
+        self.web_sel = None
         self.preview = None
         self.preview_kind = ""
 
@@ -1415,7 +1430,11 @@ class Viewer(QWidget):
 
     # --------------------------------------------------------------- links
     def link_visible(self, i):
-        r = self.link_view_rect(self._links[i])
+        return self._shown(self._links[i])
+
+    def _shown(self, L):
+        """Is any of link L in the window?"""
+        r = self.link_view_rect(L)
         return (
             r.bottom() > 0 and r.top() < self.height() and r.right() > 0 and r.left() < self.width()
         )
@@ -1446,6 +1465,10 @@ class Viewer(QWidget):
                 i = here[(here.index(self.sel) + d) % len(here)]
             else:
                 i = here[0] if d > 0 else here[-1]
+        elif self.web_sel is not None:  # carry on from the web link picked with F
+            i = self._next_to(self.web_sel, d)
+            if i is None:
+                return
         elif self.sel >= 0 and self.link_visible(self.sel):
             i = self._neighbour(d)
         else:
@@ -1454,10 +1477,35 @@ class Viewer(QWidget):
                 return
         self.select_link(i, d)
 
+    def _next_to(self, W, d):
+        """The internal link after (d > 0) or before web link W in reading order, wrapping around
+        the document.  None: there are no internal links."""
+        at = (W.page, W.order)
+        if d > 0:
+            i = next((i for i, L in self._links_from(0) if (L.page, L.order) > at), None)
+            return 0 if i is None and self._links else i
+        self._scan_through(W.page)
+        before = [i for i, L in enumerate(self._links) if (L.page, L.order) < at]
+        return before[-1] if before else (len(self.links) - 1 if self.links else None)
+
+    def select_web(self, L):
+        """Select web link L: the status line shows its address and Enter opens it."""
+        self.close_preview()
+        self.web_sel = L
+        self.update()
+
+    def open_web(self):
+        """Open the selected web link in the browser (or the mail program, for an address)."""
+        url = self.web_sel.uri
+        self.close_preview()
+        ok = QDesktopServices.openUrl(QUrl(url))
+        self.say(f"{'opening' if ok else 'cannot open'} {elide(url)}")
+
     def select_link(self, i, d=1):
         """Select link i and show its preview: Enter follows it, / and ? carry on from it."""
         self.sel = i
         self.sel_active = True
+        self.web_sel = None
         self.build_preview(i)
         if not self.presenting:
             self.ensure_visible(self._links[i])
@@ -1467,25 +1515,36 @@ class Viewer(QWidget):
 
     # ---- link hints (F): a label on every link on screen; typing one selects that link
     def _links_on_screen(self):
-        """Indices of the links on screen (on the slide, while presenting), in reading order."""
+        """[(Link, index)] of the links on screen (on the slide, while presenting), internal and
+        web ones, in reading order.  The index is into self._links, None for a web link."""
         if self.presenting:
-            self._scan_through(self.slide)
-            return [i for i, L in enumerate(self._links) if L.page == self.slide]
-        first, last = self.page_at(self.sy), self.page_at(self.sy + self.height())
+            first = last = self.slide
+        else:
+            first, last = self.page_at(self.sy), self.page_at(self.sy + self.height())
         self._scan_through(last)
-        return [
-            i for i, L in enumerate(self._links) if first <= L.page <= last and self.link_visible(i)
-        ]
+        found = [(L, i) for i, L in enumerate(self._links) if first <= L.page <= last]
+        found += [(L, None) for L in self._web if first <= L.page <= last]
+        if not self.presenting:
+            found = [(L, i) for L, i in found if self._shown(L)]
+        return sorted(found, key=lambda a: (a[0].page, a[0].order))
+
+    def _pick(self, L, i):
+        """Select a link picked with F: as / would, or a web link for Enter to open."""
+        if i is None:
+            self.select_web(L)
+        else:
+            self.select_link(i)
 
     def show_hints(self):
         on_screen = self._links_on_screen()
         if not on_screen:
             self.say("no links here")
         elif len(on_screen) == 1:  # nothing to choose between
-            self.select_link(on_screen[0])
+            self._pick(*on_screen[0])
         else:
             self.close_preview()  # it would cover labels
-            self.hints = list(zip(hint_labels(len(on_screen)), on_screen, strict=True))
+            labels = hint_labels(len(on_screen))
+            self.hints = [(lb, L, i) for lb, (L, i) in zip(labels, on_screen, strict=True)]
             self.hint_typed = ""
             self.update()
 
@@ -1502,11 +1561,11 @@ class Viewer(QWidget):
                 self.hints = None
         elif len(t) == 1 and t.isalpha() and not m & Qt.KeyboardModifier.ControlModifier:
             typed = self.hint_typed + t
-            done = next((i for label, i in self.hints if label == typed), None)
+            done = next((h for h in self.hints if h[0] == typed), None)
             if done is not None:
                 self.hints = None
-                self.select_link(done)
-            elif any(label.startswith(typed) for label, _ in self.hints):
+                self._pick(done[1], done[2])
+            elif any(label.startswith(typed) for label, _, _ in self.hints):
                 self.hint_typed = typed
         else:
             self.hints = None
@@ -1522,11 +1581,11 @@ class Viewer(QWidget):
         h = fm.height() + 2
         # in reading order, so where labels of a dense [2, 5, 6, 7] overlap, each one's first
         # letter is still seen; only the letters left to type are drawn, so one press untangles them
-        for label, i in self.hints:
-            if not label.startswith(typed) or not self.link_visible(i):  # the wheel moved it off
+        for label, L, _ in self.hints:
+            if not label.startswith(typed) or not self._shown(L):  # the wheel moved it off
                 continue
             rest = label[len(typed) :]
-            r = self.link_view_rect(self._links[i])
+            r = self.link_view_rect(L)
             p.fillRect(r, HINT_LINK)
             w = fm.horizontalAdvance(rest) + 2 * pad
             # on the start of its own link: above it, a label would sit on the line before and
@@ -1698,10 +1757,12 @@ class Viewer(QWidget):
                 self.commit_number()
             elif self.sel_active:
                 self.follow(self.sel)
+            elif self.web_sel is not None:
+                self.open_web()
         elif k == K.Key_Escape:
             if self.num:
                 self._drop_number()
-            elif self.sel_active or self.search is None:
+            elif self.sel_active or self.web_sel is not None or self.search is None:
                 self.close_preview()
             else:
                 self.close_search()
