@@ -1,4 +1,4 @@
-"""Resume positions: remember where you stopped reading each PDF.
+"""What kpdf remembers between runs: where you stopped reading each PDF, and dark mode.
 
 Deliberately tiny. One text file, one line per PDF, three numbers each::
 
@@ -10,10 +10,13 @@ Deliberately tiny. One text file, one line per PDF, three numbers each::
 * Paths are hashed, so the file does not list the papers you have read.
 * Every I/O problem is swallowed: remembering a position must never get in the way of reading.
 
+Dark mode (``i``) is one setting for every PDF: an empty file named ``dark`` beside ``positions``
+exists while it is on, so starting up costs one stat and switching it one touch or unlink.
+
 Environment:
     KPDF_STATE_DIR=<dir>   store there instead of ``$XDG_STATE_HOME/kpdf`` (default ``~/.local/state/kpdf``).
                            Point it at ``$XDG_RUNTIME_DIR/kpdf`` for positions that are cleared at logout/reboot.
-    KPDF_STATE_DIR=off     do not remember anything.
+    KPDF_STATE_DIR=off     do not remember anything (positions or dark mode).
 """
 
 import hashlib
@@ -31,15 +34,41 @@ class Position(NamedTuple):
     fit: str  # "w" (fit width), "s" (fit height) or a zoom factor such as "1.350"
 
 
-def state_file() -> Path | None:
-    """Where positions are stored, or None when remembering is switched off."""
+def state_dir() -> Path | None:
+    """Where kpdf keeps what it remembers, or None when remembering is switched off."""
     env = os.environ.get("KPDF_STATE_DIR")
     if env is not None:
         if env.strip().lower() in ("", "off", "0", "none"):
             return None
-        return Path(env) / "positions"
+        return Path(env)
     base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
-    return Path(base) / "kpdf" / "positions"
+    return Path(base) / "kpdf"
+
+
+def state_file() -> Path | None:
+    """Where positions are stored, or None when remembering is switched off."""
+    d = state_dir()
+    return None if d is None else d / "positions"
+
+
+def dark() -> bool:
+    """True if dark mode was on when it was last switched, in any kpdf."""
+    d = state_dir()
+    return d is not None and (d / "dark").exists()
+
+
+def set_dark(on: bool) -> None:
+    d = state_dir()
+    if d is None:
+        return
+    try:
+        if on:
+            d.mkdir(parents=True, exist_ok=True, mode=0o700)
+            (d / "dark").touch()
+        else:
+            (d / "dark").unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _key(pdf_path: str) -> str:

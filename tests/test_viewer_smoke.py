@@ -305,3 +305,37 @@ def test_i_toggles_dark_mode_and_redoes_the_preview(viewer):
     assert not viewer.grab().isNull()  # paints the darkened pages and preview
     QTest.keyClick(viewer, "i")
     assert not viewer.invert
+
+
+def _open(qapp, path):
+    v = Viewer(path)
+    v.show()
+    qapp.processEvents()
+    return v
+
+
+def test_dark_mode_is_remembered_for_the_next_kpdf(qapp, paper_pdf, web_pdf, tmp_path, monkeypatch):
+    monkeypatch.setenv("KPDF_STATE_DIR", str(tmp_path))
+    v = _open(qapp, paper_pdf)
+    assert not v.invert
+    QTest.keyClick(v, "i")
+    v.close()
+    assert (tmp_path / "dark").exists()
+
+    v = _open(qapp, web_pdf)  # one setting for every PDF
+    assert v.invert
+    v.open_pdf(paper_pdf)  # the hotbar keeps it too
+    assert v.invert
+    QTest.keyClick(v, "i")
+    v.close()
+
+    v = _open(qapp, paper_pdf)
+    assert not v.invert and not (tmp_path / "dark").exists()
+    v.close()
+
+
+def test_dark_mode_is_not_stored_when_remembering_is_off(viewer, tmp_path, monkeypatch):
+    assert os.environ["KPDF_STATE_DIR"] == "off"  # set by conftest
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))  # where it would go otherwise
+    QTest.keyClick(viewer, "i")
+    assert viewer.invert and list(tmp_path.iterdir()) == []

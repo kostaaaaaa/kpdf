@@ -55,6 +55,10 @@ Requires Python 3.12 or newer.
 | `+` / `-` | zoom in / out |
 | `i` | dark mode: light grey text on dark grey, colours keep their hue, photos stay as they are |
 
+Dark mode is remembered: kpdf starts the way you last left it, whichever PDF you open. It is kept in
+`~/.local/state/kpdf/` with the place you stopped reading each PDF; `KPDF_STATE_DIR=off` remembers
+neither.
+
 ### Links
 
 | Key | Action |
