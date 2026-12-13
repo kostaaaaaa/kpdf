@@ -135,7 +135,7 @@ class Viewer(QWidget):
         self.zoom = 1.0
         self.sx = self.sy = 0.0
         self.fit = "w"  # "w" / "s" (fit width / height), "p" (presenting) or None (zoomed)
-        self.invert = False  # dark mode (i)
+        self.invert = state.dark()  # dark mode (i), as it was last left
         self.cache = OrderedDict()  # (page, scale, dark) -> rendered QImage
         self.sel = -1  # selected link
         self.sel_active = False
@@ -232,7 +232,7 @@ class Viewer(QWidget):
         self._save_position()
         old = self.doc
         self.path, self._sig = path, sig
-        self.zoom, self.sx, self.sy, self.fit, self.invert = 1.0, 0.0, 0.0, "w", False
+        self.zoom, self.sx, self.sy, self.fit = 1.0, 0.0, 0.0, "w"  # dark mode carries over
         self._use_doc(doc)
         self.toc_open = False
         self.history.clear()
@@ -1872,6 +1872,7 @@ class Viewer(QWidget):
             self.set_zoom(self.zoom / ZOOM_STEP)
         elif t == "i":
             self.invert = not self.invert
+            state.set_dark(self.invert)
             if self.sel_active:  # the preview shown was rendered the other way
                 self.build_preview(self.sel)
             self.update()
