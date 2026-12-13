@@ -73,6 +73,35 @@ def paper_pdf(tmp_path_factory) -> str:
     return str(path)
 
 
+def _web_link(page, needle, uri):
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": page.search_for(needle)[0], "uri": uri})
+
+
+@pytest.fixture(scope="session")
+def web_pdf(tmp_path_factory) -> str:
+    """Internal and web links side by side on page 1, a lone web link on page 2, and a file: link
+    that must never be offered."""
+    doc = pymupdf.open()
+    for _ in range(2):
+        doc.new_page()
+    doc[0].insert_text(
+        (50, 60), "See [1] and the code at https://example.org/qec today.", fontsize=10
+    )
+    doc[0].insert_text((50, 80), "Write to author@example.org or read [2].", fontsize=10)
+    doc[1].insert_text((50, 400), "Data: www.example.org/data", fontsize=10)
+
+    _link(doc[0], "[1]", 1, 100)
+    _web_link(doc[0], "https://example.org/qec", "https://example.org/qec")
+    _web_link(doc[0], "today.", "file:///etc/passwd")
+    _web_link(doc[0], "author@example.org", "mailto:author@example.org")
+    _link(doc[0], "[2]", 1, 115)
+    _web_link(doc[1], "www.example.org/data", "www.example.org/data")
+
+    path = tmp_path_factory.mktemp("pdf") / "web.pdf"
+    doc.save(path)
+    return str(path)
+
+
 @pytest.fixture(scope="session")
 def dense_pdf(tmp_path_factory) -> str:
     """Link-dense pages with arbitrary rectangles, for comparing against a brute-force scan."""

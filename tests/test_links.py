@@ -1,6 +1,6 @@
 import pymupdf
 
-from kpdf.links import HINT_KEYS, collect_links, hint_labels
+from kpdf.links import HINT_KEYS, collect_links, hint_labels, web_address
 
 
 def test_paper_links_in_reading_order(paper_pdf):
@@ -14,6 +14,29 @@ def test_paper_links_in_reading_order(paper_pdf):
         (1, "[3]", 3),
         (1, "[1]", 3),
     ]
+
+
+def test_web_links_come_in_reading_order_with_the_rest(web_pdf):
+    with pymupdf.open(web_pdf) as doc:
+        links = collect_links(doc)
+    got = [(lk.page, lk.text, lk.uri, lk.dpage) for lk in links]
+    assert got == [
+        (0, "[1]", "", 1),
+        (0, "https://example.org/qec", "https://example.org/qec", -1),
+        (0, "author@example.org", "mailto:author@example.org", -1),
+        (0, "[2].", "", 1),
+        (1, "www.example.org/data", "https://www.example.org/data", -1),
+    ]  # the file: link on "today." is left out
+    assert [lk.order for lk in links if lk.page == 0] == [0, 1, 2, 3]
+
+
+def test_only_web_and_mail_addresses_are_opened():
+    assert web_address("https://doi.org/10.1/x") == "https://doi.org/10.1/x"
+    assert web_address(" HTTP://arxiv.org/abs/1 ") == "HTTP://arxiv.org/abs/1"
+    assert web_address("mailto:a@b.org") == "mailto:a@b.org"
+    assert web_address("www.example.org") == "https://www.example.org"
+    for bad in ("file:///etc/passwd", "javascript:alert(1)", "/home/me/x.pdf", "", None):
+        assert web_address(bad) == ""
 
 
 def test_word_lookup_matches_brute_force(dense_pdf):

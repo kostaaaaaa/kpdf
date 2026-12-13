@@ -47,7 +47,7 @@ SECTIONS = [
             ("/ ?", "cycle forward / backward through links, with a preview"),
             ("Tab / Shift-Tab", "same as / and ?"),
             ("F", "label the links on screen; type a label to preview it"),
-            ("Enter", "follow the selected link"),
+            ("Enter", "follow the selected link, or open a web link"),
             ("Esc", "close the preview"),
         ],
     ),
