@@ -149,7 +149,8 @@ class Viewer(QWidget):
         self._prefetch_timer = QTimer(self)
         self._prefetch_timer.setSingleShot(True)
         self._prefetch_timer.timeout.connect(self._prefetch)
-        self.history = []
+        self.history = []  # places to go back to (Backspace / Ctrl-o)
+        self.future = []  # places gone back from (Ctrl-i)
         self.num = ""  # digits typed so far
         self.num_timer = QTimer(self)
         self.num_timer.setSingleShot(True)
@@ -235,6 +236,7 @@ class Viewer(QWidget):
         self._use_doc(doc)
         self.toc_open = False
         self.history.clear()
+        self.future.clear()
         self._drop_number()
         self.close_search()
         self.leave_cursor()
@@ -577,8 +579,8 @@ class Viewer(QWidget):
             self.tree_sitter.hide()
             self.setFocus()
         self.leave_cursor()  # a slide never scrolls: no cursor
-        self._pres_saved = (self.fit, self.zoom, self.history, self.isMaximized())
-        self.history = []  # while presenting, history is a list of slide numbers
+        self._pres_saved = (self.fit, self.zoom, self.history, self.future, self.isMaximized())
+        self.history, self.future = [], []  # while presenting, both hold slide numbers
         self.close_preview()
         self.slide = self.current_page()
         self.presenting = True
@@ -588,10 +590,9 @@ class Viewer(QWidget):
         self.show_slide(self.slide, push=False)  # the resize that follows refits to the real size
 
     def _leave_presentation(self, restore_window=True):
-        fit, zoom, history, was_maximized = self._pres_saved
+        fit, zoom, self.history, self.future, was_maximized = self._pres_saved
         page = self.slide
         self.presenting = False
-        self.history = history
         self.close_preview()
         self.unsetCursor()
         if restore_window:
@@ -1344,19 +1345,31 @@ class Viewer(QWidget):
         self.clamp()
         self.update()
 
+    def _here(self):
+        # while presenting, history and future hold slide numbers (the normal ones are put aside)
+        return self.slide if self.presenting else (self.zoom, self.sx, self.sy)
+
     def push_history(self):
-        # while presenting, history is a list of slide numbers (the normal one is put aside)
-        self.history.append(self.slide if self.presenting else (self.zoom, self.sx, self.sy))
+        self.history.append(self._here())
         del self.history[:-100]
+        self.future.clear()  # a new jump starts a new trail, as in vim
 
     def go_back(self):
+        self._jump(self.history, self.future)
+
+    def go_forward(self):
+        self._jump(self.future, self.history)
+
+    def _jump(self, src, dst):
+        """Go to the last place in src, leaving a way back here in dst: Backspace / Ctrl-o walk
+        from history into future, Ctrl-i walks back again."""
+        if not src:
+            return
+        dst.append(self._here())
         if self.presenting:
-            if self.history:
-                self.show_slide(self.history.pop(), push=False)
+            self.show_slide(src.pop(), push=False)
             return
-        if not self.history:
-            return
-        z, sx, sy = self.history.pop()
+        z, sx, sy = src.pop()
         if abs(z - self.zoom) > 1e-6:
             self.fit = None
             self.zoom = z
@@ -1737,6 +1750,8 @@ class Viewer(QWidget):
                 self.scroll_by(0, -vh / 2)
             elif k == K.Key_O:
                 self.go_back()
+            elif k == K.Key_I:
+                self.go_forward()
             elif k == K.Key_Q:
                 self.close()
             return

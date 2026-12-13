@@ -7,6 +7,8 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Forward history (`Ctrl-i`): goes forward again after `Backspace` / `Ctrl-o`, as in vim's jump
+  list. A new jump (link, search, page number, contents) forgets the way forward.
 - Desktop entry and a placeholder icon (`packaging/`), installed by the Arch PKGBUILD. Windows
   are titled `kpdf - paper.pdf` and docks show kpdf instead of `python3`.
 - Web links: `F` labels DOI, arXiv, URL and e-mail links too. Typing one's label shows its address

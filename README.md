@@ -44,6 +44,7 @@ Requires Python 3.12 or newer.
 | `Ctrl-d` / `Ctrl-u` | half screen down / up |
 | `Space` / `PageDown` / `PageUp` | screen down / up |
 | `Backspace` / `Ctrl-o` | go back (after a link, search or jump) |
+| `Ctrl-i` | go forward again (undoes a go back) |
 | `c` | table of contents: `j` `k` move, a number picks an entry, `Enter` jumps, `Esc` closes |
 
 ### View

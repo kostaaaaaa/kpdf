@@ -72,6 +72,37 @@ def test_enter_follows_link_and_backspace_returns(viewer):
     assert viewer.sy == pytest.approx(sy_before)  # back restores the exact scroll position
 
 
+def test_ctrl_i_goes_forward_again_until_a_new_jump(viewer):
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(viewer, "/")
+    QTest.keyClick(viewer, Qt.Key.Key_Return)
+    sy_link = viewer.sy
+    QTest.keyClick(viewer, Qt.Key.Key_O, ctrl)
+    sy_start = viewer.sy
+    assert sy_start != pytest.approx(sy_link)
+    QTest.keyClick(viewer, Qt.Key.Key_I, ctrl)
+    assert viewer.sy == pytest.approx(sy_link)  # back where the link took us
+    QTest.keyClick(viewer, Qt.Key.Key_I, ctrl)  # nothing further ahead: stays put
+    assert viewer.sy == pytest.approx(sy_link)
+    QTest.keyClick(viewer, Qt.Key.Key_Backspace)
+    assert viewer.sy == pytest.approx(sy_start)
+    QTest.keyClick(viewer, "B")  # a new jump forgets the way forward
+    QTest.keyClick(viewer, Qt.Key.Key_I, ctrl)
+    assert viewer.current_page() == viewer.n - 1
+
+
+def test_forward_history_survives_presenting(viewer):
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(viewer, "B")
+    QTest.keyClick(viewer, Qt.Key.Key_Backspace)
+    QTest.keyClick(viewer, "p")
+    QTest.keyClick(viewer, Qt.Key.Key_I, ctrl)  # slides keep their own trail, empty here
+    assert viewer.slide == 0
+    QTest.keyClick(viewer, "p")
+    QTest.keyClick(viewer, Qt.Key.Key_I, ctrl)
+    assert viewer.current_page() == viewer.n - 1
+
+
 def test_page_jumps(viewer):
     QTest.keyClick(viewer, "B")
     assert viewer.current_page() == viewer.n - 1
