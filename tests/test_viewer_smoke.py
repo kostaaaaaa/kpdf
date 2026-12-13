@@ -1,5 +1,7 @@
 """Drive the real widget offscreen with real key events."""
 
+import os
+
 import pymupdf
 import pytest
 from PyQt6.QtCore import Qt
@@ -24,6 +26,12 @@ def test_links_are_collected_lazily(qapp, paper_pdf):
     assert len(v.links) == 5  # first real use finishes the scan
     assert v._link_iter is None
     v.close()
+
+
+def test_window_title_names_app_and_file(viewer, paper_pdf, web_pdf):
+    assert viewer.windowTitle() == f"kpdf - {os.path.basename(paper_pdf)}"
+    viewer.open_pdf(web_pdf)  # the hotbar swaps the PDF in the same window
+    assert viewer.windowTitle() == f"kpdf - {os.path.basename(web_pdf)}"
 
 
 def wait_until(cond, timeout=3000, step=10):

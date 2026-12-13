@@ -7,6 +7,8 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Desktop entry and a placeholder icon (`packaging/`), installed by the Arch PKGBUILD. Windows
+  are titled `kpdf - paper.pdf` and docks show kpdf instead of `python3`.
 - Web links: `F` labels DOI, arXiv, URL and e-mail links too. Typing one's label shows its address
   on the status line and `Enter` opens it in the browser; `/` and `?` still only cycle through the
   links inside the PDF. Only `http`, `https` and `mailto` links are opened, never files or programs.
