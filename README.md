@@ -44,6 +44,7 @@ Requires Python 3.12 or newer.
 | `Ctrl-d` / `Ctrl-u` | half screen down / up |
 | `Space` / `PageDown` / `PageUp` | screen down / up |
 | `Backspace` / `Ctrl-o` | go back (after a link, search or jump) |
+| `Ctrl-i` | go forward again (undoes a go back) |
 | `c` | table of contents: `j` `k` move, a number picks an entry, `Enter` jumps, `Esc` closes |
 
 ### View
@@ -54,6 +55,10 @@ Requires Python 3.12 or newer.
 | `+` / `-` | zoom in / out |
 | `i` | dark mode: light grey text on dark grey, colours keep their hue, photos stay as they are |
 
+Dark mode is remembered: kpdf starts the way you last left it, whichever PDF you open. It is kept in
+`~/.local/state/kpdf/` with the place you stopped reading each PDF; `KPDF_STATE_DIR=off` remembers
+neither.
+
 ### Links
 
 | Key | Action |
@@ -62,6 +67,7 @@ Requires Python 3.12 or newer.
 | `Tab` / `Shift-Tab` | same as `/` and `?` |
 | `F` | label every link on screen; type a label to preview that link |
 | `Enter` | follow the selected link, or open a web link |
+| `y` | copy the reference a selected citation points at, or a web link's address |
 | `Esc` | close the preview |
 
 `F` reaches the link you are looking at in a key or two instead of cycling to it. Labels are made
@@ -75,6 +81,11 @@ Typing a web link's label highlights it and shows its address on the status line
 in your browser (an e-mail address in your mail program), and `/` `?` carry on from it to the
 links inside the PDF. Only `http`, `https` and `mailto` links are opened: links to files or
 programs on your computer are never offered.
+
+`y` copies the entry in the reference list a citation points at, as one line of prose with its
+`[12]` taken off, ready to paste into a search engine or your notes. With a web link it copies the
+address (an e-mail address without `mailto:`). Other links (figures, equations, sections) have no
+single piece of text to copy, so `y` leaves the clipboard alone for them.
 
 ### Search
 
@@ -101,7 +112,7 @@ shown, `n` / `N` take it to the next / previous search match.
 | `v` / `V` | select words / whole lines from the cursor (`V` also starts one straight away) |
 | `is` | while selecting: select the sentence the cursor is in |
 | `o` | go to the other end of the selection |
-| `y` | yank the selection (or the word under the cursor) to the clipboard |
+| `y` | yank the selection (or the word under the cursor) to the clipboard; a link being previewed comes first |
 | `Esc` | end the selection; again to hide the cursor |
 
 Yanked text is joined into running prose: words hyphenated at a line break are put back together

@@ -7,6 +7,7 @@ import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication
 
 from kpdf.viewer import Viewer
 
@@ -70,6 +71,37 @@ def test_enter_follows_link_and_backspace_returns(viewer):
     QTest.keyClick(viewer, Qt.Key.Key_Backspace)
     assert viewer.history == []
     assert viewer.sy == pytest.approx(sy_before)  # back restores the exact scroll position
+
+
+def test_ctrl_i_goes_forward_again_until_a_new_jump(viewer):
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(viewer, "/")
+    QTest.keyClick(viewer, Qt.Key.Key_Return)
+    sy_link = viewer.sy
+    QTest.keyClick(viewer, Qt.Key.Key_O, ctrl)
+    sy_start = viewer.sy
+    assert sy_start != pytest.approx(sy_link)
+    QTest.keyClick(viewer, Qt.Key.Key_I, ctrl)
+    assert viewer.sy == pytest.approx(sy_link)  # back where the link took us
+    QTest.keyClick(viewer, Qt.Key.Key_I, ctrl)  # nothing further ahead: stays put
+    assert viewer.sy == pytest.approx(sy_link)
+    QTest.keyClick(viewer, Qt.Key.Key_Backspace)
+    assert viewer.sy == pytest.approx(sy_start)
+    QTest.keyClick(viewer, "B")  # a new jump forgets the way forward
+    QTest.keyClick(viewer, Qt.Key.Key_I, ctrl)
+    assert viewer.current_page() == viewer.n - 1
+
+
+def test_forward_history_survives_presenting(viewer):
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(viewer, "B")
+    QTest.keyClick(viewer, Qt.Key.Key_Backspace)
+    QTest.keyClick(viewer, "p")
+    QTest.keyClick(viewer, Qt.Key.Key_I, ctrl)  # slides keep their own trail, empty here
+    assert viewer.slide == 0
+    QTest.keyClick(viewer, "p")
+    QTest.keyClick(viewer, Qt.Key.Key_I, ctrl)
+    assert viewer.current_page() == viewer.n - 1
 
 
 def test_page_jumps(viewer):
@@ -174,6 +206,75 @@ def test_esc_drops_a_web_link_and_a_lone_one_is_picked_at_once(web_viewer):
     assert v.hints is None and v.web_sel.uri == "https://www.example.org/data"
 
 
+def _select(v, text):
+    """Select (as / would) the first link whose text is `text`."""
+    v.select_link(next(i for i, L in enumerate(v.links) if L.text == text))
+
+
+def test_y_yanks_the_reference_a_citation_points_at(viewer):
+    _select(viewer, "[1]")
+    QTest.keyClick(viewer, "y")
+    assert QApplication.clipboard().text() == "A. Author, Paper number 1, 2020."  # no "[1]"
+    assert viewer.flash.startswith("yanked A. Author")
+    assert viewer.sel_active  # the preview stays: Enter still follows it
+
+
+def test_y_on_a_link_that_is_not_a_citation_yanks_nothing(viewer):
+    QApplication.clipboard().setText("kept")
+    _select(viewer, "Fig. 1")
+    QTest.keyClick(viewer, "y")
+    assert QApplication.clipboard().text() == "kept"
+    assert viewer.flash == "nothing to yank: no reference here"
+
+
+def test_y_with_a_preview_open_yanks_it_before_the_cursor_word(viewer):
+    QTest.keyClick(viewer, "v")  # the cursor starts on "Surface"
+    _select(viewer, "[2]")
+    QTest.keyClick(viewer, "y")
+    assert QApplication.clipboard().text() == "A. Author, Paper number 2, 2020."
+    QTest.keyClick(viewer, Qt.Key.Key_Escape)  # closes the preview, as y went to it first
+    QTest.keyClick(viewer, "y")
+    assert QApplication.clipboard().text() == "Surface"
+
+
+def test_y_yanks_a_web_link_address(web_viewer):
+    _type_hint(web_viewer, "https://example.org/qec")
+    QTest.keyClick(web_viewer, "y")
+    assert QApplication.clipboard().text() == "https://example.org/qec"
+    _type_hint(web_viewer, "mailto:author@example.org")
+    QTest.keyClick(web_viewer, "y")
+    assert QApplication.clipboard().text() == "author@example.org"
+
+
+def test_y_joins_a_wrapped_reference_into_one_line(qapp, tmp_path):
+    doc = pymupdf.open()
+    for _ in range(2):
+        doc.new_page()
+    doc[0].insert_text((50, 60), "As shown in [2] the codes work.", fontsize=10)
+    refs = doc[1]
+    refs.insert_text((50, 60), "References", fontsize=12)
+    refs.insert_text((50, 100), "[1] A. Author, First paper, 2019.", fontsize=9)
+    refs.insert_text((50, 115), "[2] B. Writer and C. Coder, Fault-tolerant correc-", fontsize=9)
+    refs.insert_text((62, 126), "tion of surface codes, Phys. Rev. A, 2021.", fontsize=9)
+    refs.insert_text((50, 141), "[3] D. Third, Another paper, 2022.", fontsize=9)
+    rect = doc[0].search_for("[2]")[0]
+    doc[0].insert_link(
+        {"kind": pymupdf.LINK_GOTO, "from": rect, "page": 1, "to": pymupdf.Point(50, 115)}
+    )
+    path = tmp_path / "refs.pdf"
+    doc.save(path)
+
+    v = Viewer(str(path))
+    v.show()
+    qapp.processEvents()
+    _select(v, "[2]")
+    QTest.keyClick(v, "y")
+    assert QApplication.clipboard().text() == (
+        "B. Writer and C. Coder, Fault-tolerant correction of surface codes, Phys. Rev. A, 2021."
+    )
+    v.close()
+
+
 def _rgb(img, x, y):
     """The colour at (x, y) in pt from the image's corner, on a HiDPI screen too."""
     d = img.devicePixelRatio()
@@ -204,3 +305,37 @@ def test_i_toggles_dark_mode_and_redoes_the_preview(viewer):
     assert not viewer.grab().isNull()  # paints the darkened pages and preview
     QTest.keyClick(viewer, "i")
     assert not viewer.invert
+
+
+def _open(qapp, path):
+    v = Viewer(path)
+    v.show()
+    qapp.processEvents()
+    return v
+
+
+def test_dark_mode_is_remembered_for_the_next_kpdf(qapp, paper_pdf, web_pdf, tmp_path, monkeypatch):
+    monkeypatch.setenv("KPDF_STATE_DIR", str(tmp_path))
+    v = _open(qapp, paper_pdf)
+    assert not v.invert
+    QTest.keyClick(v, "i")
+    v.close()
+    assert (tmp_path / "dark").exists()
+
+    v = _open(qapp, web_pdf)  # one setting for every PDF
+    assert v.invert
+    v.open_pdf(paper_pdf)  # the hotbar keeps it too
+    assert v.invert
+    QTest.keyClick(v, "i")
+    v.close()
+
+    v = _open(qapp, paper_pdf)
+    assert not v.invert and not (tmp_path / "dark").exists()
+    v.close()
+
+
+def test_dark_mode_is_not_stored_when_remembering_is_off(viewer, tmp_path, monkeypatch):
+    assert os.environ["KPDF_STATE_DIR"] == "off"  # set by conftest
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))  # where it would go otherwise
+    QTest.keyClick(viewer, "i")
+    assert viewer.invert and list(tmp_path.iterdir()) == []

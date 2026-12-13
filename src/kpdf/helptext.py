@@ -30,6 +30,7 @@ SECTIONS = [
             ("Ctrl-d / Ctrl-u", "half screen down / up"),
             ("Space / PageDown / PageUp", "screen down / up"),
             ("Backspace / Ctrl-o", "go back (after a link, search or jump)"),
+            ("Ctrl-i", "go forward again (undoes a go back)"),
             ("c", "table of contents: j k move, Enter jumps"),
         ],
     ),
@@ -38,7 +39,7 @@ SECTIONS = [
         [
             ("w / s", "fit width / fit height"),
             ("+ / -", "zoom in / out"),
-            ("i", "dark mode (colours keep their hue)"),
+            ("i", "dark mode (colours keep their hue; remembered)"),
         ],
     ),
     (
@@ -48,6 +49,7 @@ SECTIONS = [
             ("Tab / Shift-Tab", "same as / and ?"),
             ("F", "label the links on screen; type a label to preview it"),
             ("Enter", "follow the selected link, or open a web link"),
+            ("y", "copy the selected citation's reference, or a web link's address"),
             ("Esc", "close the preview"),
         ],
     ),

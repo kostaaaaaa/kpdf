@@ -35,7 +35,7 @@ from .cursor import PageText
 from .helpview import draw_help
 from .helpview import layout as help_layout
 from .links import finite, hint_labels, iter_page_links, named_point
-from .preview import Previews
+from .preview import ENTRY_LABEL_RE, Previews
 from .search import PageSearch
 from .searchbar import SearchBar
 from .tree_sitter import PdfTreeSitter
@@ -135,7 +135,7 @@ class Viewer(QWidget):
         self.zoom = 1.0
         self.sx = self.sy = 0.0
         self.fit = "w"  # "w" / "s" (fit width / height), "p" (presenting) or None (zoomed)
-        self.invert = False  # dark mode (i)
+        self.invert = state.dark()  # dark mode (i), as it was last left
         self.cache = OrderedDict()  # (page, scale, dark) -> rendered QImage
         self.sel = -1  # selected link
         self.sel_active = False
@@ -149,7 +149,8 @@ class Viewer(QWidget):
         self._prefetch_timer = QTimer(self)
         self._prefetch_timer.setSingleShot(True)
         self._prefetch_timer.timeout.connect(self._prefetch)
-        self.history = []
+        self.history = []  # places to go back to (Backspace / Ctrl-o)
+        self.future = []  # places gone back from (Ctrl-i)
         self.num = ""  # digits typed so far
         self.num_timer = QTimer(self)
         self.num_timer.setSingleShot(True)
@@ -231,10 +232,11 @@ class Viewer(QWidget):
         self._save_position()
         old = self.doc
         self.path, self._sig = path, sig
-        self.zoom, self.sx, self.sy, self.fit, self.invert = 1.0, 0.0, 0.0, "w", False
+        self.zoom, self.sx, self.sy, self.fit = 1.0, 0.0, 0.0, "w"  # dark mode carries over
         self._use_doc(doc)
         self.toc_open = False
         self.history.clear()
+        self.future.clear()
         self._drop_number()
         self.close_search()
         self.leave_cursor()
@@ -577,8 +579,8 @@ class Viewer(QWidget):
             self.tree_sitter.hide()
             self.setFocus()
         self.leave_cursor()  # a slide never scrolls: no cursor
-        self._pres_saved = (self.fit, self.zoom, self.history, self.isMaximized())
-        self.history = []  # while presenting, history is a list of slide numbers
+        self._pres_saved = (self.fit, self.zoom, self.history, self.future, self.isMaximized())
+        self.history, self.future = [], []  # while presenting, both hold slide numbers
         self.close_preview()
         self.slide = self.current_page()
         self.presenting = True
@@ -588,10 +590,9 @@ class Viewer(QWidget):
         self.show_slide(self.slide, push=False)  # the resize that follows refits to the real size
 
     def _leave_presentation(self, restore_window=True):
-        fit, zoom, history, was_maximized = self._pres_saved
+        fit, zoom, self.history, self.future, was_maximized = self._pres_saved
         page = self.slide
         self.presenting = False
-        self.history = history
         self.close_preview()
         self.unsetCursor()
         if restore_window:
@@ -871,16 +872,44 @@ class Viewer(QWidget):
         self._move_cursor(hi)
 
     def yank(self):
-        """Copy the selection (or the word under the cursor) to the clipboard; as in vim, the
-        selection ends and the cursor goes to its start."""
-        sel = self.selection()
-        lo, hi = sel or (self.cursor, self.cursor)
-        lines = sel is not None and self.linewise
-        text = self.page_text.text(lo, hi, linewise=lines)
+        """y: the link being previewed if there is one (as Esc closes it first), else the cursor's
+        selection or word."""
+        if self.sel_active or self.web_sel is not None:
+            self._yank_link()
+        elif self.cursor is not None:
+            self._yank_words()
+
+    @staticmethod
+    def _copy(text):
         cb = QApplication.clipboard()
         cb.setText(text)
         if cb.supportsSelection():  # X11 / Wayland primary selection: middle-click pastes it too
             cb.setText(text, QClipboard.Mode.Selection)
+
+    def _yank_link(self):
+        """Copy the reference a citation points at (without its [12]), or a web link's address."""
+        if self.web_sel is not None:
+            self._copy(self.web_sel.uri.removeprefix("mailto:"))
+            self.say("yanked the address")
+            return
+        L = self._links[self.sel]
+        clip, kind = self.previews.clip(L)
+        text = self.page_text.text_in(L.dpage, clip) if kind == "cite" else ""
+        text = ENTRY_LABEL_RE.sub("", text, count=1)
+        if not text:
+            self.say("nothing to yank: no reference here")
+            return
+        self._copy(text)
+        self.say(f"yanked {elide(text, 40)}")
+
+    def _yank_words(self):
+        """Copy the selection (or the word under the cursor); as in vim, the selection ends and the
+        cursor goes to its start."""
+        sel = self.selection()
+        lo, hi = sel or (self.cursor, self.cursor)
+        lines = sel is not None and self.linewise
+        text = self.page_text.text(lo, hi, linewise=lines)
+        self._copy(text)
         n = text.count("\n") + 1 if lines else len(text.split())
         self.say(f"yanked {n} {'line' if lines else 'word'}{'s' if n != 1 else ''}")
         if sel is not None:
@@ -1344,19 +1373,31 @@ class Viewer(QWidget):
         self.clamp()
         self.update()
 
+    def _here(self):
+        # while presenting, history and future hold slide numbers (the normal ones are put aside)
+        return self.slide if self.presenting else (self.zoom, self.sx, self.sy)
+
     def push_history(self):
-        # while presenting, history is a list of slide numbers (the normal one is put aside)
-        self.history.append(self.slide if self.presenting else (self.zoom, self.sx, self.sy))
+        self.history.append(self._here())
         del self.history[:-100]
+        self.future.clear()  # a new jump starts a new trail, as in vim
 
     def go_back(self):
+        self._jump(self.history, self.future)
+
+    def go_forward(self):
+        self._jump(self.future, self.history)
+
+    def _jump(self, src, dst):
+        """Go to the last place in src, leaving a way back here in dst: Backspace / Ctrl-o walk
+        from history into future, Ctrl-i walks back again."""
+        if not src:
+            return
+        dst.append(self._here())
         if self.presenting:
-            if self.history:
-                self.show_slide(self.history.pop(), push=False)
+            self.show_slide(src.pop(), push=False)
             return
-        if not self.history:
-            return
-        z, sx, sy = self.history.pop()
+        z, sx, sy = src.pop()
         if abs(z - self.zoom) > 1e-6:
             self.fit = None
             self.zoom = z
@@ -1737,6 +1778,8 @@ class Viewer(QWidget):
                 self.scroll_by(0, -vh / 2)
             elif k == K.Key_O:
                 self.go_back()
+            elif k == K.Key_I:
+                self.go_forward()
             elif k == K.Key_Q:
                 self.close()
             return
@@ -1829,6 +1872,7 @@ class Viewer(QWidget):
             self.set_zoom(self.zoom / ZOOM_STEP)
         elif t == "i":
             self.invert = not self.invert
+            state.set_dark(self.invert)
             if self.sel_active:  # the preview shown was rendered the other way
                 self.build_preview(self.sel)
             self.update()
@@ -1840,6 +1884,8 @@ class Viewer(QWidget):
             self.enter_cursor(linewise=True)
         elif t == "E":
             self.inverse_search()
+        elif t == "y":
+            self.yank()
         elif t == "q":
             self.close()
 

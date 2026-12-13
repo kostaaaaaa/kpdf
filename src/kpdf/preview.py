@@ -14,6 +14,8 @@ GENERIC_ABOVE, GENERIC_BELOW = 10, 130
 FLOAT_MAX_H = 600  # pt, cap on figure/table previews
 
 LABEL_RE = re.compile(r"^\s*(\[\d+[\d,\s\-–]*\]|\(\d+\)|\d{1,3}\.\s)")
+# the label a reference list entry starts with: [12] [Smi20] (3) 12.
+ENTRY_LABEL_RE = re.compile(r"^\s*(\[[^\]\s]{1,12}\]|\(\d{1,3}\)|\d{1,3}\.)\s+")
 CAP_RE = re.compile(r"^\s*(fig(ure)?|table|tab|algorithm|alg|scheme)\b\.?\s*[\dIVXLCS]", re.I)
 EQNUM_RE = re.compile(r"\(\s*[A-Z]?\d+(\.\d+)*[a-z]?\s*\)\s*$")
 TAG_RE = re.compile(r"^\s*\(\s*[A-Z]?\d+(\.\d+)*[a-z]?\s*\)\s*$")  # a lone "(3)"
