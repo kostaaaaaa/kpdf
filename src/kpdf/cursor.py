@@ -287,11 +287,34 @@ class PageText:
         return out
 
     def text(self, lo: Pos, hi: Pos, linewise=False) -> str:
-        """The words lo..hi (both included) as text.  Rows are joined by a space, or a newline when
-        linewise, and a word hyphenated across a line break is put back together."""
+        """The words lo..hi (both included) as text (see join)."""
+
+        def walk():
+            pos = lo
+            while pos is not None:
+                yield pos
+                if pos >= hi:
+                    return
+                pos = self.step(pos, 1)
+
+        return self.join(walk(), linewise)
+
+    def text_in(self, pno, rect) -> str:
+        """The words of a page whose middle lies in rect (x0, y0, x1, y1), as running prose."""
+        x0, y0, x1, y1 = rect
+        words = self.words(pno)
+        return self.join(
+            (pno, k)
+            for k, w in enumerate(words)
+            if x0 <= (w[0] + w[2]) / 2 <= x1 and y0 <= (w[1] + w[3]) / 2 <= y1
+        )
+
+    def join(self, positions, linewise=False) -> str:
+        """The words at positions (in reading order) as text.  Rows are joined by a space, or a
+        newline when linewise, and a word hyphenated across a line break is put back together."""
         out: list[str] = []
-        pos, last_row = lo, None
-        while pos is not None:
+        last_row = None
+        for pos in positions:
             _, _, row_of = self.page(pos[0])
             w = self.word(pos)[4]
             row = (pos[0], row_of[pos[1]])
@@ -309,7 +332,4 @@ class PageText:
                     out.append(" ")
             out.append(w)
             last_row = row
-            if pos >= hi:
-                break
-            pos = self.step(pos, 1)
         return "".join(out).replace("­", "")
