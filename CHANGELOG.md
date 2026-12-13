@@ -7,6 +7,8 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `y` with a citation selected (`/`, `?` or `F`) copies the reference list entry it points at, as one
+  line of prose without its `[12]`; with a web link selected it copies the address.
 - Forward history (`Ctrl-i`): goes forward again after `Backspace` / `Ctrl-o`, as in vim's jump
   list. A new jump (link, search, page number, contents) forgets the way forward.
 - Desktop entry and a placeholder icon (`packaging/`), installed by the Arch PKGBUILD. Windows

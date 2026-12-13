@@ -49,6 +49,7 @@ SECTIONS = [
             ("Tab / Shift-Tab", "same as / and ?"),
             ("F", "label the links on screen; type a label to preview it"),
             ("Enter", "follow the selected link, or open a web link"),
+            ("y", "copy the selected citation's reference, or a web link's address"),
             ("Esc", "close the preview"),
         ],
     ),

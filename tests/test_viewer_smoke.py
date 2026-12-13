@@ -7,6 +7,7 @@ import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication
 
 from kpdf.viewer import Viewer
 
@@ -203,6 +204,75 @@ def test_esc_drops_a_web_link_and_a_lone_one_is_picked_at_once(web_viewer):
     QTest.keyClick(v, "B")  # page 2 shows only www.example.org/data
     QTest.keyClick(v, "F")
     assert v.hints is None and v.web_sel.uri == "https://www.example.org/data"
+
+
+def _select(v, text):
+    """Select (as / would) the first link whose text is `text`."""
+    v.select_link(next(i for i, L in enumerate(v.links) if L.text == text))
+
+
+def test_y_yanks_the_reference_a_citation_points_at(viewer):
+    _select(viewer, "[1]")
+    QTest.keyClick(viewer, "y")
+    assert QApplication.clipboard().text() == "A. Author, Paper number 1, 2020."  # no "[1]"
+    assert viewer.flash.startswith("yanked A. Author")
+    assert viewer.sel_active  # the preview stays: Enter still follows it
+
+
+def test_y_on_a_link_that_is_not_a_citation_yanks_nothing(viewer):
+    QApplication.clipboard().setText("kept")
+    _select(viewer, "Fig. 1")
+    QTest.keyClick(viewer, "y")
+    assert QApplication.clipboard().text() == "kept"
+    assert viewer.flash == "nothing to yank: no reference here"
+
+
+def test_y_with_a_preview_open_yanks_it_before_the_cursor_word(viewer):
+    QTest.keyClick(viewer, "v")  # the cursor starts on "Surface"
+    _select(viewer, "[2]")
+    QTest.keyClick(viewer, "y")
+    assert QApplication.clipboard().text() == "A. Author, Paper number 2, 2020."
+    QTest.keyClick(viewer, Qt.Key.Key_Escape)  # closes the preview, as y went to it first
+    QTest.keyClick(viewer, "y")
+    assert QApplication.clipboard().text() == "Surface"
+
+
+def test_y_yanks_a_web_link_address(web_viewer):
+    _type_hint(web_viewer, "https://example.org/qec")
+    QTest.keyClick(web_viewer, "y")
+    assert QApplication.clipboard().text() == "https://example.org/qec"
+    _type_hint(web_viewer, "mailto:author@example.org")
+    QTest.keyClick(web_viewer, "y")
+    assert QApplication.clipboard().text() == "author@example.org"
+
+
+def test_y_joins_a_wrapped_reference_into_one_line(qapp, tmp_path):
+    doc = pymupdf.open()
+    for _ in range(2):
+        doc.new_page()
+    doc[0].insert_text((50, 60), "As shown in [2] the codes work.", fontsize=10)
+    refs = doc[1]
+    refs.insert_text((50, 60), "References", fontsize=12)
+    refs.insert_text((50, 100), "[1] A. Author, First paper, 2019.", fontsize=9)
+    refs.insert_text((50, 115), "[2] B. Writer and C. Coder, Fault-tolerant correc-", fontsize=9)
+    refs.insert_text((62, 126), "tion of surface codes, Phys. Rev. A, 2021.", fontsize=9)
+    refs.insert_text((50, 141), "[3] D. Third, Another paper, 2022.", fontsize=9)
+    rect = doc[0].search_for("[2]")[0]
+    doc[0].insert_link(
+        {"kind": pymupdf.LINK_GOTO, "from": rect, "page": 1, "to": pymupdf.Point(50, 115)}
+    )
+    path = tmp_path / "refs.pdf"
+    doc.save(path)
+
+    v = Viewer(str(path))
+    v.show()
+    qapp.processEvents()
+    _select(v, "[2]")
+    QTest.keyClick(v, "y")
+    assert QApplication.clipboard().text() == (
+        "B. Writer and C. Coder, Fault-tolerant correction of surface codes, Phys. Rev. A, 2021."
+    )
+    v.close()
 
 
 def _rgb(img, x, y):

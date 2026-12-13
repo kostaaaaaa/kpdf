@@ -35,7 +35,7 @@ from .cursor import PageText
 from .helpview import draw_help
 from .helpview import layout as help_layout
 from .links import finite, hint_labels, iter_page_links, named_point
-from .preview import Previews
+from .preview import ENTRY_LABEL_RE, Previews
 from .search import PageSearch
 from .searchbar import SearchBar
 from .tree_sitter import PdfTreeSitter
@@ -872,16 +872,44 @@ class Viewer(QWidget):
         self._move_cursor(hi)
 
     def yank(self):
-        """Copy the selection (or the word under the cursor) to the clipboard; as in vim, the
-        selection ends and the cursor goes to its start."""
-        sel = self.selection()
-        lo, hi = sel or (self.cursor, self.cursor)
-        lines = sel is not None and self.linewise
-        text = self.page_text.text(lo, hi, linewise=lines)
+        """y: the link being previewed if there is one (as Esc closes it first), else the cursor's
+        selection or word."""
+        if self.sel_active or self.web_sel is not None:
+            self._yank_link()
+        elif self.cursor is not None:
+            self._yank_words()
+
+    @staticmethod
+    def _copy(text):
         cb = QApplication.clipboard()
         cb.setText(text)
         if cb.supportsSelection():  # X11 / Wayland primary selection: middle-click pastes it too
             cb.setText(text, QClipboard.Mode.Selection)
+
+    def _yank_link(self):
+        """Copy the reference a citation points at (without its [12]), or a web link's address."""
+        if self.web_sel is not None:
+            self._copy(self.web_sel.uri.removeprefix("mailto:"))
+            self.say("yanked the address")
+            return
+        L = self._links[self.sel]
+        clip, kind = self.previews.clip(L)
+        text = self.page_text.text_in(L.dpage, clip) if kind == "cite" else ""
+        text = ENTRY_LABEL_RE.sub("", text, count=1)
+        if not text:
+            self.say("nothing to yank: no reference here")
+            return
+        self._copy(text)
+        self.say(f"yanked {elide(text, 40)}")
+
+    def _yank_words(self):
+        """Copy the selection (or the word under the cursor); as in vim, the selection ends and the
+        cursor goes to its start."""
+        sel = self.selection()
+        lo, hi = sel or (self.cursor, self.cursor)
+        lines = sel is not None and self.linewise
+        text = self.page_text.text(lo, hi, linewise=lines)
+        self._copy(text)
         n = text.count("\n") + 1 if lines else len(text.split())
         self.say(f"yanked {n} {'line' if lines else 'word'}{'s' if n != 1 else ''}")
         if sel is not None:
@@ -1855,6 +1883,8 @@ class Viewer(QWidget):
             self.enter_cursor(linewise=True)
         elif t == "E":
             self.inverse_search()
+        elif t == "y":
+            self.yank()
         elif t == "q":
             self.close()
 
