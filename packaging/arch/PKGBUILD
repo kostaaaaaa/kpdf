@@ -1,4 +1,6 @@
 # Maintainer: @kostaaaaaa
+#
+# Releasing: tag vX.Y.Z, set pkgver=X.Y.Z and pkgrel=1, run `updpkgsums`, try it with `makepkg -si`.
 
 pkgname=kpdf
 pkgver=1.5.0
@@ -19,6 +21,7 @@ makedepends=(
   'python-setuptools-scm'
   'python-wheel'
 )
+optdepends=('texlive-bin: SyncTeX forward and inverse search (the synctex command)')
 checkdepends=('python-pytest')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')  # run `updpkgsums` to fill this in
@@ -40,4 +43,6 @@ check() {
 package() {
   cd "$pkgname-$pkgver"
   python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 packaging/kpdf.desktop -t "$pkgdir/usr/share/applications/"
+  install -Dm644 packaging/kpdf.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps/"
 }

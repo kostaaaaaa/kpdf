@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=kpdf
+GenericName=PDF Viewer
+Comment=Keyboard-driven PDF viewer with citation / equation / figure link previews
+Exec=kpdf %f
+Icon=kpdf
+Terminal=false
+NoDisplay=true
+MimeType=application/pdf;
+Categories=Office;Viewer;
+Keywords=pdf;viewer;vim;keyboard;latex;synctex;
+StartupWMClass=kpdf

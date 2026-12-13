@@ -9,6 +9,7 @@ from functools import cache
 import pymupdf as fitz
 from PyQt6.QtCore import (
     QFileSystemWatcher,
+    QLoggingCategory,
     QPointF,
     QProcess,
     QRectF,
@@ -182,7 +183,7 @@ class Viewer(QWidget):
         self.tree_sitter = PdfTreeSitter(self)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
-        self.setWindowTitle(os.path.basename(path))
+        self.setWindowTitle(f"kpdf - {os.path.basename(path)}")
         self.resize(900, 1000)
         self.relayout()
         self.apply_fit()
@@ -239,7 +240,7 @@ class Viewer(QWidget):
         self.leave_cursor()
         self.help = False
         self._sync = None
-        self.setWindowTitle(os.path.basename(path))
+        self.setWindowTitle(f"kpdf - {os.path.basename(path)}")
         self.relayout()
         self.apply_fit()
         self._restore_position()
@@ -1846,7 +1847,13 @@ class Viewer(QWidget):
 def run(path, forward=None):
     """Open the viewer on path (the command line is read by kpdf.main); forward is a
     --synctex-forward request to carry out once the window is up."""
-    app = QApplication(sys.argv[:1])
+    # Name the app "kpdf" (X11 WM_CLASS) and tie its windows to kpdf.desktop (the Wayland app_id), so
+    # docks show kpdf's name and icon; Qt would otherwise go by the interpreter's name, "python3".
+    # Without kpdf.desktop installed (a uv / pipx install) the desktop portal answers that with "App
+    # info not found for 'kpdf'" on every start; nothing here needs the portal, so keep it quiet.
+    QLoggingCategory.setFilterRules("qt.qpa.services.warning=false")
+    app = QApplication(["kpdf"])
+    app.setDesktopFileName("kpdf")
     try:
         v = Viewer(path)
     except Exception as ex:
