@@ -4,10 +4,10 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
-kpdf is complete as of 3.0.0. Later releases are upkeep (fixes and dependency updates); each one's
+kpdf is complete as of 3.0.1. Later releases are upkeep (fixes and dependency updates); each one's
 notes are generated on its [GitHub release](https://github.com/kostaaaaaa/kpdf/releases).
 
-## [3.0.0] - 2026-12-13
+## [3.0.1] - 2026-12-13
 
 ### Added
 - Dark mode (`i`) is remembered: kpdf starts in the mode it was last left in, for every PDF, and
@@ -71,4 +71,4 @@ notes are generated on its [GitHub release](https://github.com/kostaaaaaa/kpdf/r
   of an equation or figure further down the page.
 - A PDF opened for the first time starts at the top of page 1 instead of a little way down it.
 
-[3.0.0]: https://github.com/kostaaaaaa/kpdf/releases/tag/v3.0.0
+[3.0.1]: https://github.com/kostaaaaaa/kpdf/releases/tag/v3.0.1

@@ -5,7 +5,7 @@
 # (makepkg writes it back into this file); bump pkgrel only for a change to the packaging itself.
 
 pkgname=kpdf
-pkgver=3.0.0
+pkgver=3.0.1
 pkgrel=1
 pkgdesc="Keyboard-driven PDF viewer with citation / equation / figure link previews"
 arch=('any')
