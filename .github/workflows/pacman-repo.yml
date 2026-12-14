@@ -43,6 +43,7 @@ jobs:
       - name: Compare with the published package
         id: plan
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"  # the checkout is not root's
           pkgver=$(git describe --tags --abbrev=0 --match 'v*' | sed 's/^v//; s/-/_/g')
           pkgrel=$(sed -n 's/^pkgrel=//p' packaging/arch/PKGBUILD)  # the lowest one to publish
           python=$(pacman -Si python | awk '$1 == "Version" { split($3, v, "."); print "python" v[1] "." v[2] }')
