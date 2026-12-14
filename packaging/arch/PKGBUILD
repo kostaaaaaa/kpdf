@@ -3,10 +3,12 @@
 # Builds the newest release tag, so nothing in here changes from one release to the next:
 # push a tag vX.Y.Z, then run `makepkg -si` in this folder.  pkgver is filled in by pkgver() below
 # (makepkg writes it back into this file); bump pkgrel only for a change to the packaging itself.
+# .github/workflows/pacman-repo.yml builds this file for kpdf's pacman repository, and publishes
+# a bumped pkgrel by itself within a day.
 
 pkgname=kpdf
 pkgver=3.0.1
-pkgrel=1
+pkgrel=2
 pkgdesc="Keyboard-driven PDF viewer with citation / equation / figure link previews"
 arch=('any')
 url="https://github.com/kostaaaaaa/kpdf"
@@ -26,18 +28,21 @@ makedepends=(
 )
 optdepends=('texlive-bin: SyncTeX forward and inverse search (the synctex command)')
 checkdepends=('python-pytest')
-install=kpdf.install
-source=("git+$url.git")
-sha256sums=('SKIP')  # a git source: the tag's commit pins what is built
+source=("git+$url.git"
+        kpdf-mupdf-bytecode.hook
+        kpdf-mupdf-bytecode-remove.hook)
+sha256sums=('SKIP'  # a git source: the tag's commit pins what is built
+            'c9ea99bdfd80f7168f1a2b8d41fb7185cba9c729eda75c580a1260acbcfae126'
+            'eb5eb11340699bf9a63802872fa5dc9935c66fe38aa1a8a477280487c4bdd500')
 
 prepare() {
   cd "$pkgname"
-  git checkout -q "$(git describe --tags --abbrev=0)"  # the newest tag on the default branch
+  git checkout -q "$(git describe --tags --abbrev=0 --match 'v*')"  # the newest release tag
 }
 
 pkgver() {
   cd "$pkgname"
-  git describe --tags | sed 's/^v//; s/-/_/g'  # makepkg allows no "-" (v0.5.0-beta)
+  git describe --tags --match 'v*' | sed 's/^v//; s/-/_/g'  # makepkg allows no "-" (v0.5.0-beta)
 }
 
 build() {
@@ -57,4 +62,5 @@ package() {
   python -m installer --destdir="$pkgdir" dist/*.whl
   install -Dm644 packaging/kpdf.desktop -t "$pkgdir/usr/share/applications/"
   install -Dm644 packaging/kpdf.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps/"
+  install -Dm644 "$srcdir"/kpdf-mupdf-bytecode{,-remove}.hook -t "$pkgdir/usr/share/libalpm/hooks/"
 }

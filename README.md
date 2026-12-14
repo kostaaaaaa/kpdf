@@ -8,7 +8,27 @@ Built with [PyMuPDF](https://pymupdf.readthedocs.io/) and [PyQt6](https://www.ri
 
 ## Install
 
-Install it once as an isolated tool; no virtualenv to activate, and `kpdf` works from any directory:
+On Arch Linux, kpdf has its own pacman repository. Add it once:
+
+```sh
+curl -LO https://github.com/kostaaaaaa/kpdf/releases/download/repo/kpdf.asc
+sudo pacman-key --add kpdf.asc
+sudo pacman-key --lsign-key D302D8F5C488DF044FA5954865846F8CF5D1D169
+printf '\n[kpdf]\nServer = https://github.com/kostaaaaaa/kpdf/releases/download/repo\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu kpdf
+```
+
+After that, `sudo pacman -Syu` keeps kpdf up to date with the rest of the system, and
+`sudo pacman -R kpdf` removes it. The package uses Arch's PyQt6 and PyMuPDF and brings a desktop
+entry and an icon. To build it yourself instead, run `makepkg -si` in `packaging/arch` of a clone;
+it builds the newest release, and running it again updates.
+
+Arch's `python-mupdf` ships without compiled bytecode, which would add about a second to every
+start, so the package includes a pacman hook that compiles it once, again whenever `python-mupdf`
+is upgraded, and deletes it when `python-mupdf` is removed.
+
+Elsewhere, install it once as an isolated tool; no virtualenv to activate, and `kpdf` works from
+any directory:
 
 ```sh
 # straight from GitHub
@@ -18,17 +38,11 @@ uv tool install git+https://github.com/kostaaaaaa/kpdf
 kpdf paper.pdf
 ```
 
-On Arch Linux: `sudo pacman -S uv` (or `python-pipx`), then make sure `~/.local/bin` is on your `PATH`
-(fish: `fish_add_path ~/.local/bin`).
+Make sure `~/.local/bin` is on your `PATH` (fish: `fish_add_path ~/.local/bin`).
 
 A `uv` / `pipx` install has no desktop entry; for kpdf's icon in docks and "Open with", copy
 `packaging/kpdf.desktop` to `~/.local/share/applications/` and `packaging/kpdf.svg` to
 `~/.local/share/icons/hicolor/scalable/apps/`.
-
-An Arch package is optional: from a clone, `cd packaging/arch && makepkg -si` builds the newest
-release (desktop entry and icon included); run it again to update. It uses Arch's PyMuPDF, whose `python-mupdf` ships without compiled bytecode, so
-each start takes about a second longer until you compile it once (again after it upgrades):
-`sudo python -m compileall -q /usr/lib/python3*/site-packages/mupdf`.
 
 Requires Python 3.12 or newer.
 
@@ -209,7 +223,12 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
 The release workflow builds the package and attaches it to a GitHub release with generated notes,
-and `makepkg -si` in `packaging/arch` picks the new tag up by itself. Dependabot proposes
+and `makepkg -si` in `packaging/arch` picks the new tag up by itself. The pacman repo workflow
+builds the Arch package from the new tag, signs it with the `PACMAN_SIGNING_KEY` secret and
+publishes it on the release named `repo`, which is the pacman repository. For a change to
+`packaging/arch`, bump `pkgrel` in the PKGBUILD: the workflow's daily run publishes it, as it does
+a rebuild once Arch moves to a new Python, or run it now from Actions ("Pacman repo", Run
+workflow). The tag `repo` belongs to that release; release tags are `v*`. Dependabot proposes
 dependency and GitHub Actions updates weekly; CI runs the tests on Python 3.12 to 3.14 and a
 dependency audit every week, so a new advisory shows up without any code change.
 

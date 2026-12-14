@@ -1,0 +1,20 @@
+# Arch's python-mupdf ships its 2.7 MB __init__.py without compiled bytecode, in a folder only root
+# can write, so every kpdf start compiles it again: about a second.  Compile it once, here, after
+# kpdf or python-mupdf is installed or upgraded.  kpdf-mupdf-bytecode-remove.hook takes it away.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Target = kpdf
+Type = Package
+
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/python3*/site-packages/mupdf/__init__.py
+Type = Path
+
+[Action]
+Depends = python
+Description = Compiling python-mupdf bytecode for kpdf...
+Exec = /usr/bin/python -c "import compileall, sysconfig; compileall.compile_dir(sysconfig.get_path('platlib') + '/mupdf', quiet=1)"
+When = PostTransaction

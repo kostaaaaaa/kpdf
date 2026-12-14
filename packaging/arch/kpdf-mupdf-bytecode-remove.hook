@@ -1,0 +1,13 @@
+# Deletes the bytecode kpdf-mupdf-bytecode.hook compiled when python-mupdf's files go away (the
+# package is removed, or a Python upgrade moves them), so pacman can remove the folder.
+[Trigger]
+Operation = Remove
+Target = usr/lib/python3*/site-packages/mupdf/__init__.py
+Type = Path
+
+[Action]
+Depends = coreutils
+Depends = sh
+Description = Removing python-mupdf bytecode compiled for kpdf...
+Exec = /usr/bin/sh -c "rm -rf /usr/lib/python3*/site-packages/mupdf/__pycache__"
+When = PreTransaction

@@ -1,0 +1,106 @@
+name: Pacman repo
+
+# kpdf's own pacman repository: builds packaging/arch/PKGBUILD in an Arch container, signs the
+# package and the database with the PACMAN_SIGNING_KEY secret, and publishes them as the assets of
+# the release named "repo", which is the repository's Server (see the README's Install section).
+#
+# Runs for a new tag, by hand (always rebuilds, with the next pkgrel), and daily, when it rebuilds
+# only if Arch has moved to a new Python (the package installs into python3.X) or the PKGBUILD's
+# pkgrel was bumped past the published one.  The PKGBUILD's pkgrel is the lowest one published, so
+# the repository and a local makepkg give a release the same version.
+
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pacman-repo
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  repo:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: pacman -Syu --noconfirm --needed git github-cli
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compare with the published package
+        id: plan
+        run: |
+          pkgver=$(git describe --tags --abbrev=0 --match 'v*' | sed 's/^v//; s/-/_/g')
+          pkgrel=$(sed -n 's/^pkgrel=//p' packaging/arch/PKGBUILD)  # the lowest one to publish
+          python=$(pacman -Si python | awk '$1 == "Version" { split($3, v, "."); print "python" v[1] "." v[2] }')
+          published="" built_for=""
+          if gh release download repo -p kpdf.files -D published; then
+            published=$(bsdtar -xOf published/kpdf.files '*/desc' | sed -n '/^%VERSION%$/{n;p}')
+            built_for=$(bsdtar -xOf published/kpdf.files '*/files' | grep -om1 'python3\.[0-9]*' || true)
+          fi
+          echo "published: ${published:-nothing} for ${built_for:-no python}; now: $pkgver-$pkgrel for $python"
+          if [[ ${published%-*} == "$pkgver" ]]; then
+            old=${published##*-}
+            if [[ $GITHUB_EVENT_NAME == schedule && $built_for == "$python" ]] && (( old >= pkgrel )); then
+              echo "Up to date."
+              exit 0
+            fi
+            (( pkgrel = old >= pkgrel ? old + 1 : pkgrel ))
+          fi
+          echo "pkgrel=$pkgrel" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        if: steps.plan.outputs.pkgrel
+        run: |
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          install -d -o builder /home/builder/kpdf
+          install -m644 -o builder packaging/arch/* -t /home/builder/kpdf/
+          cd /home/builder/kpdf
+          sed -i 's/^pkgrel=.*/pkgrel=${{ steps.plan.outputs.pkgrel }}/' PKGBUILD
+          runuser -u builder -- makepkg --syncdeps --noconfirm
+
+      - name: Sign and make the database
+        if: steps.plan.outputs.pkgrel
+        env:
+          SIGNING_KEY: ${{ secrets.PACMAN_SIGNING_KEY }}
+        run: |
+          gpg --batch --import <<< "$SIGNING_KEY"
+          key=$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')
+          mkdir repo
+          cp /home/builder/kpdf/kpdf-*.pkg.tar.zst repo/
+          cd repo
+          gpg --batch --detach-sign --no-armor -u "$key" kpdf-*.pkg.tar.zst
+          repo-add --sign --key "$key" kpdf.db.tar.gz kpdf-*.pkg.tar.zst
+          for db in kpdf.db kpdf.files; do  # release assets cannot be symlinks
+            cp --remove-destination "$db.tar.gz" "$db"
+            cp --remove-destination "$db.tar.gz.sig" "$db.sig"
+          done
+          rm kpdf.db.tar.gz* kpdf.files.tar.gz*
+          gpg --armor --export "$key" > kpdf.asc
+
+      - name: Publish on the "repo" release
+        if: steps.plan.outputs.pkgrel
+        working-directory: repo
+        run: |
+          gh release view repo > /dev/null 2>&1 ||
+            gh release create repo --latest=false --title "pacman repository" \
+              --notes "kpdf's Arch Linux package repository: see the README's Install section."
+          gh release upload repo kpdf-*.pkg.tar.zst kpdf-*.pkg.tar.zst.sig --clobber
+          gh release upload repo kpdf.db kpdf.db.sig kpdf.files kpdf.files.sig kpdf.asc --clobber
+          gh release view repo --json assets -q '.assets[].name' | while read -r name; do
+            [[ -e $name ]] || gh release delete-asset repo "$name" --yes  # the previous package
+          done
