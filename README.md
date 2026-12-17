@@ -166,7 +166,27 @@ are filled in.
 | `p` | toggle presentation mode (fullscreen, one slide at a time) |
 | `j` `l` `J` `Space` | next slide |
 | `k` `h` `K` `PageUp` | previous slide |
+| `Tab` / `Shift-Tab` | spotlight the next / previous equation, figure or table |
+| `F` | label everything on the slide; type a label to spotlight it |
+| `z` | zoom in on the spotlight until it fills the screen; again to zoom back out |
+| `Esc` | end the spotlight |
 | `w` `s` `+` `-` | locked while presenting: the size never changes |
+| `f` | no search while presenting: a search in progress ends when presenting starts |
+
+The spotlight points the audience at one thing on a slide without a laser pointer: the rest of the
+slide dims around it. kpdf finds the things on a slide by where they are drawn, so it needs nothing
+in your LaTeX: display equations (by their math fonts), figures (images and drawings such as TikZ
+pictures and quantikz circuits, with their labels and a `Fig.` caption underneath), booktabs tables,
+and blocks of text (a bullet with its wrapped lines, a paragraph). A slide's frame is left out:
+title and progress bars, the footline, navigation symbols. The outline takes the colour of the
+deck's own title or progress bar.
+
+`Tab` steps through the equations, figures and tables in reading order (on a slide with none of
+those, through the text), and past the last one the light goes out, so on a slide with a single
+equation `Tab` turns it on and off. `F` labels everything, text included, the way it labels links
+outside presentation mode. Moving the light to another thing glides there, zoomed in or not; once
+zoomed in, the slide is rendered again at the new size, so it stays sharp. Going to another slide
+ends the spotlight. While presenting, `/` and `?` still cycle through the slide's links.
 
 ### Files
 
@@ -209,10 +229,11 @@ roughly half a second to every launch and pulls in numpy and onnxruntime. kpdf d
 
 Modules without Qt hold the logic and are tested on their own: `links.py` and `preview.py` (links
 and what their previews show), `cursor.py` (words in reading order), `search.py`, `synctex.py`,
-`state.py` (what is remembered) and `helptext.py`. The window is `viewer.py`, which keeps the
-keymap and the painting; each feature's part of it is a module of its own (`linkview.py`,
-`searchview.py`, `cursorview.py`, `tocview.py`, `presentview.py`, `syncview.py`, `livereload.py`),
-and `style.py` has the colours they share.
+`showcase.py` (what is on a slide, for the spotlight), `state.py` (what is remembered) and
+`helptext.py`. The window is `viewer.py`, which keeps the keymap and the painting; each feature's
+part of it is a module of its own (`linkview.py`, `searchview.py`, `cursorview.py`, `tocview.py`,
+`presentview.py`, `spotview.py`, `syncview.py`, `livereload.py`), and `style.py` has the colours
+they share.
 
 ### Releasing
 

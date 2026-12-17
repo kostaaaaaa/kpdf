@@ -7,8 +7,8 @@
 # a bumped pkgrel by itself within a day.
 
 pkgname=kpdf
-pkgver=3.0.1
-pkgrel=2
+pkgver=3.0.2
+pkgrel=1
 pkgdesc="Keyboard-driven PDF viewer with citation / equation / figure link previews"
 arch=('any')
 url="https://github.com/kostaaaaaa/kpdf"

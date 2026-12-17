@@ -86,7 +86,12 @@ SECTIONS = [
             ("p", "toggle presentation mode (fullscreen, one slide at a time)"),
             ("j l J Space", "next slide"),
             ("k h K PageUp", "previous slide"),
+            ("Tab / Shift-Tab", "spotlight the next / previous equation, figure or table"),
+            ("F", "label everything on the slide; type a label to spotlight it"),
+            ("z", "zoom in on the spotlight; again to zoom back out"),
+            ("Esc", "end the spotlight"),
             ("w s + -", "locked while presenting: the size never changes"),
+            ("f", "no search while presenting (it ends when presenting starts)"),
         ],
     ),
     (

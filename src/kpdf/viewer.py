@@ -7,6 +7,7 @@ Each feature's part of the window lives in a module of its own, mixed into Viewe
     cursorview.py   v V y: the word cursor
     tocview.py      c: the table of contents
     presentview.py  p: presentation mode
+    spotview.py     Tab F z while presenting: the spotlight
     syncview.py     E and --synctex-forward: SyncTeX
     livereload.py   reloading the PDF after a compile
 
@@ -36,6 +37,7 @@ from .livereload import LiveReload, file_sig, read_pdf
 from .presentview import PresentView
 from .preview import Previews
 from .searchview import SearchView
+from .spotview import SpotView
 from .style import BG, DARK_VEIL, mono
 from .syncview import SyncView
 from .tocview import TocView
@@ -53,7 +55,9 @@ HISTORY_MAX = 100  # places Backspace / Ctrl-o can go back to
 WORD_FLAGS = fitz.TEXTFLAGS_WORDS & ~fitz.TEXT_PRESERVE_LIGATURES
 
 
-class Viewer(LinkView, SearchView, CursorView, TocView, PresentView, SyncView, LiveReload, QWidget):
+class Viewer(
+    LinkView, SearchView, CursorView, TocView, PresentView, SpotView, SyncView, LiveReload, QWidget
+):
     def __init__(self, path):
         super().__init__()
         self.path = path
@@ -86,6 +90,7 @@ class Viewer(LinkView, SearchView, CursorView, TocView, PresentView, SyncView, L
         self._init_search()
         self._init_cursor()
         self._init_toc()
+        self._init_spot()
         self._init_sync()
 
         self._use_doc(doc)
@@ -121,6 +126,7 @@ class Viewer(LinkView, SearchView, CursorView, TocView, PresentView, SyncView, L
         self.close_preview()
         self._pv_cache.clear()
         self._toc = None
+        self._forget_slides()
         self.page_text = PageText(doc, WORD_FLAGS)
 
     def open_pdf(self, path):
@@ -386,7 +392,13 @@ class Viewer(LinkView, SearchView, CursorView, TocView, PresentView, SyncView, L
             x, y = self.page_x(i), self.tops[i] - self.sy
             if y + ph > 0 and x + pw > 0 and x < vw:
                 r = QRectF(x, y, pw, ph)
+                lit = self.presenting and self.spot is not None
+                if lit:  # the spotlight (spotview.py): the slide zoomed in, the rest dimmed
+                    p.save()
+                    p.setTransform(self.spot_transform())
                 p.drawImage(r, self.page_image(i))
+                if lit:
+                    self.draw_sharp(p, i, r)
                 if self.invert:
                     p.fillRect(r, DARK_VEIL)
                 if self.search is not None:
@@ -395,11 +407,16 @@ class Viewer(LinkView, SearchView, CursorView, TocView, PresentView, SyncView, L
                     self._draw_sync(p)
                 if self.cursor is not None:
                     self._draw_cursor(p, i)
+                if lit:
+                    self.draw_spot(p, i, r)
+                    p.restore()
             i += 1
 
         self._draw_link(p)
         if self.hints is not None:
             self._draw_hints(p)
+        if self.spot_hints is not None:
+            self.draw_spot_hints(p)
         if self.toc_open:
             self._draw_toc(p)
         self._draw_status(p)
