@@ -144,6 +144,61 @@ def color_pdf(tmp_path_factory) -> str:
 
 
 @pytest.fixture(scope="session")
+def slides_pdf(tmp_path_factory) -> str:
+    """Two beamer-sized slides for the spotlight.  1: a title bar with a progress bar, then a
+    paragraph, a two-row equation (Symbol is its 'math font'), a figure with a label and a caption,
+    and two bullets, the second wrapping.  2: a booktabs-style table, a circuit (wires, a gate, a
+    control, kets beside it), two bullets drawn as balls, navigation marks, and a footline of three
+    boxes."""
+    doc = pymupdf.open()
+    for _ in range(2):
+        doc.new_page(width=363, height=272)
+    white, line = {"color": None, "fill": (1, 1, 1)}, {"color": (0, 0, 0), "width": 0.4}
+    s = doc[0]
+    s.draw_rect(s.rect, **white)
+    s.draw_rect(pymupdf.Rect(0, 0, 363, 28), color=None, fill=(0.8, 0.8, 1.0))
+    s.draw_rect(pymupdf.Rect(0, 0, 200, 3), color=None, fill=(0.4, 0.4, 0.8))
+    s.insert_text((10, 20), "Master equation", fontsize=14)
+    s.insert_text((28, 50), "To describe the evolution we use", fontsize=10)
+    s.insert_text((28, 62), "the time-local master equation.", fontsize=10)
+    s.insert_text((80, 90), "r(t) = K r(t)", fontname="symb", fontsize=11)
+    s.insert_text((80, 104), "K r = -i[H, r]", fontname="symb", fontsize=11)
+    s.draw_rect(pymupdf.Rect(220, 120, 330, 200), **line)
+    s.insert_text((268, 165), "A", fontsize=20)
+    s.insert_text((220, 212), "Fig 1: A schematic.", fontsize=8)
+    s.insert_text((30, 140), "• First point", fontsize=10)
+    s.insert_text((30, 160), "• Second point that wraps", fontsize=10)
+    s.insert_text((40, 172), "onto a second line", fontsize=10)
+
+    s = doc[1]
+    s.draw_rect(s.rect, **white)
+    for x0, shade in ((0, 0.7), (121, 0.8), (242, 0.9)):
+        s.draw_rect(pymupdf.Rect(x0, 260, x0 + 121, 272), color=None, fill=(0.2, 0.2, shade))
+    s.insert_text((10, 269), "Author", fontsize=7)
+    for y in (60, 80, 120, 120):  # the last rule twice: one rule all the same
+        s.draw_line((30, y), (200, y), **line)
+    s.insert_text((35, 74), "Code d p", fontsize=9)
+    s.insert_text((35, 94), "Repetition 3 0.5", fontsize=9)
+    s.insert_text((35, 108), "Surface 5 0.01", fontsize=9)
+    for y in (70, 100):
+        s.draw_line((230, y), (340, y), **line)
+    s.draw_rect(pymupdf.Rect(270, 62, 290, 78), **line)
+    s.insert_text((276, 74), "H", fontsize=9)
+    s.draw_line((250, 70), (250, 100), **line)
+    s.draw_circle((250, 70), 2, color=None, fill=(0, 0, 0))
+    s.insert_text((212, 73), "|0>", fontsize=9)
+    s.insert_text((212, 103), "|1>", fontsize=9)
+    for y in (150, 162):
+        s.draw_circle((34, y), 2.5, color=None, fill=(0.2, 0.2, 0.7))
+        s.insert_text((40, y + 3), f"Ball bullet at {y}", fontsize=9)
+    for x in (300, 310):
+        s.draw_rect(pymupdf.Rect(x, 245, x + 6, 250), color=None, fill=(0.5, 0.5, 0.5))
+    path = tmp_path_factory.mktemp("pdf") / "slides.pdf"
+    doc.save(path)
+    return str(path)
+
+
+@pytest.fixture(scope="session")
 def qapp():
     from PyQt6.QtWidgets import QApplication
 

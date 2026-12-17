@@ -4,8 +4,22 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
-kpdf is complete as of 3.0.1. Later releases are upkeep (fixes and dependency updates); each one's
-notes are generated on its [GitHub release](https://github.com/kostaaaaaa/kpdf/releases).
+kpdf is still under developement
+[GitHub release](https://github.com/kostaaaaaa/kpdf/releases).
+
+## [3.0.2] - 2026-12-17
+
+### Added
+- Spotlight in presentation mode: `Tab` / `Shift-Tab` dims the slide around the next / previous
+  equation, figure or table, `F` labels everything on the slide (text too) to spotlight it by its
+  label, `z` zooms in until it fills the screen, `Esc` ends it. The things on a slide are found
+  from the PDF alone (math fonts, images and drawings with their labels and captions, booktabs
+  rules, bullets and paragraphs), leaving out the slide's frame; the outline takes the deck's own
+  colour. Moving between things and zooming glide; a zoomed slide is rendered again at its size.
+
+### Changed
+- No search while presenting: `f` does nothing there, and a search in progress ends when
+  presenting starts, so its matches no longer mark the slides.
 
 ## [3.0.1] - 2026-12-13
 

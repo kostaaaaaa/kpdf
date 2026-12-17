@@ -1,7 +1,8 @@
 """Text search (f, n, N) in the window: search.py has the engine, searchbar.py the box.
 
 Part of the viewer window (viewer.py).  Matches are counted in idle time for the "3/12" in the box,
-and drawn over the pages by _draw_hits.
+and drawn over the pages by _draw_hits.  There is no search while presenting (presentview.py): it
+ends when presenting starts, and f does nothing there.
 """
 
 from PyQt6.QtCore import QTimer
@@ -71,8 +72,6 @@ class SearchView:
             QTimer.singleShot(0, lambda: self._pump_search(s))
 
     def _locate_from_view(self, forward):
-        if self.presenting:
-            return self.search.locate(self.slide, 0.0, forward)
         p = self.page_at(self.sy)
         return self.search.locate(p, max(0.0, (self.sy - self.tops[p]) / self.zoom), forward)
 
@@ -96,8 +95,6 @@ class SearchView:
             self._show_hit(*hit)
 
     def _show_hit(self, page, idx, wrapped=False):
-        if self.presenting:
-            self.show_slide(page, push=False)
         self._show_box(self._hit_view_rect(page, idx))
         self.s_cur = (page, idx)
         self._s_wrapped = wrapped

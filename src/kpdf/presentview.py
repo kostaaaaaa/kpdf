@@ -1,7 +1,8 @@
 """Presentation mode (p): fullscreen, one slide at a time, nothing to resize.
 
 Part of the viewer window (viewer.py).  While presenting, the history lists hold slide numbers; the
-normal ones are put aside and come back when presenting ends.
+normal ones are put aside and come back when presenting ends.  The spotlight (Tab, F, z) is
+spotview.py's; its keys come in here.
 """
 
 from PyQt6.QtCore import Qt, QTimer
@@ -29,6 +30,7 @@ class PresentView:
         self._pres_saved = (self.fit, self.zoom, self.history, self.future, self.isMaximized())
         self.history, self.future = [], []  # while presenting, both hold slide numbers
         self.close_preview()
+        self.close_search()  # no search while presenting: its matches would mark the slides
         self.slide = self.current_page()
         self.presenting = True
         self.fit = "p"
@@ -39,6 +41,7 @@ class PresentView:
     def _leave_presentation(self, restore_window=True):
         fit, zoom, self.history, self.future, was_maximized = self._pres_saved
         page = self.slide
+        self.spot_off()
         self.presenting = False
         self.close_preview()
         self.unsetCursor()
@@ -71,6 +74,8 @@ class PresentView:
         i = min(max(i, 0), self.n - 1)
         if push and i != self.slide:
             self.push_history()
+        if i != self.slide:  # the spotlight belongs to the slide it was on
+            self.spot_off()
         self.close_preview()
         self.slide = i
         self.zoom = self._slide_zoom(i)
@@ -80,7 +85,19 @@ class PresentView:
     def _presentation_key(self, k, t, shift):
         """Keys that mean something else while presenting. True = handled here."""
         K = Qt.Key
-        if (
+        if self.spot_hints is not None and self._spot_hint_key(k, t):
+            return True
+        if k == K.Key_Tab:  # the spotlight (spotview.py); / and ? still cycle the links
+            self.spot_step(1)
+        elif k == K.Key_Backtab:
+            self.spot_step(-1)
+        elif t == "F":
+            self.show_spot_hints()
+        elif t == "z":
+            self.toggle_zoom()
+        elif k == K.Key_Escape and self.spot is not None and not self.num:
+            self.spot_end()
+        elif (
             t in ("j", "l", "J")
             or k in (K.Key_PageDown, K.Key_Right, K.Key_Down)
             or (k == K.Key_Space and not shift)
@@ -94,6 +111,8 @@ class PresentView:
             self.show_slide(self.slide - 1, push=False)
         elif t in ("w", "s", "+", "=", "-"):
             pass  # the size is locked while presenting
+        elif t == "f":
+            pass  # no search while presenting: F is the spotlight's
         else:
             return False
         return True
