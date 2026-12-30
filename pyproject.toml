@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Multimedia :: Graphics :: Viewers",
 ]
 dependencies = [
-    "pymupdf>=2.2,<3",          # its ONNX layout import is blocked: see the README
+    "pymupdf>=2.3,<3",          # its ONNX layout import is blocked: see the README
     "PyQt6>=6.4",
 ]
 
